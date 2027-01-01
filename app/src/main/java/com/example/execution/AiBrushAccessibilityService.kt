@@ -64,12 +64,21 @@ class AiBrushAccessibilityService : AccessibilityService() {
                 context = this,
                 windowManager = wm,
                 onDrawClick = {
-                    val ok = ExecutionBus.startCurrentPlanFromOverlay()
-                    if (!ok) {
-                        floatingBrush?.showTransientMessage("Rencana/kalibrasi belum siap")
+                    val res = ExecutionBus.startCurrentPlanFromOverlay()
+                    if (res.isFailure) {
+                        floatingBrush?.showTransientMessage(
+                            res.exceptionOrNull()?.message ?: "Tidak bisa menggambar"
+                        )
                     }
                 },
                 onScanClick = { scanLiveScreenAndUpdateCalibration() },
+                onConfirmClick = {
+                    val res = ExecutionBus.confirmCurrentCalibration()
+                    floatingBrush?.showTransientMessage(
+                        if (res.isSuccess) "Kalibrasi disimpan — tekan Gambar"
+                        else res.exceptionOrNull()?.message ?: "Gagal menyimpan kalibrasi"
+                    )
+                },
                 onToggleMcpClick = {
                     val res = ExecutionBus.toggleMcpServer()
                     if (res.isFailure) {
@@ -184,8 +193,12 @@ class AiBrushAccessibilityService : AccessibilityService() {
                     bmp.recycle()
                 }
             }
-            ExecutionBus.notifyCalibrationScanned(detected)
-            val canvasMsg = if (detected.canvas != null) "Canvas OK (cek & simpan!)" else "Canvas=null"
+            val merged = ExecutionBus.notifyCalibrationScanned(detected)
+            val canvasMsg = when {
+                merged.canvas == null -> "Canvas tidak terdeteksi — coba Scan lagi"
+                merged.isReadyForExecution -> "Canvas OK — tekan Gambar"
+                else -> "Canvas OK — tekan Simpan, lalu Gambar"
+            }
             floatingBrush?.showTransientMessage(canvasMsg)
         }
     }

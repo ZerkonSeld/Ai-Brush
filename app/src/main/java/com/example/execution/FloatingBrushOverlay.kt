@@ -25,6 +25,7 @@ class FloatingBrushOverlay(
     private val useAccessibilityOverlay: Boolean = true,
     private val onDrawClick: () -> Unit,
     private val onScanClick: () -> Unit,
+    private val onConfirmClick: () -> Unit,
     private val onToggleMcpClick: () -> Unit,
     private val onStopClick: () -> Unit,
     private val onCloseClick: () -> Unit
@@ -87,6 +88,9 @@ class FloatingBrushOverlay(
         val scanBtn = makeAction("Scan", "#FAF7F2") {
             onScanClick()
         }
+        val confirmBtn = makeAction("Simpan", "#F5C36A") {
+            onConfirmClick()
+        }
         val mcpToggle = makeAction(if (mcpRunning) "MCP:ON" else "MCP:OFF", if (mcpRunning) "#63E6BE" else "#F5C36A") {
             onToggleMcpClick()
         }
@@ -99,6 +103,7 @@ class FloatingBrushOverlay(
 
         btnRow.addView(drawBtn)
         btnRow.addView(scanBtn)
+        btnRow.addView(confirmBtn)
         btnRow.addView(mcpToggle)
         btnRow.addView(stopBtn)
         btnRow.addView(closeBtn)
@@ -228,6 +233,8 @@ class FloatingBrushOverlay(
     }
 
     fun showTransientMessage(msg: String) {
+        // Panel wajib terbuka: pesan di panel tertutup = gagal diam-diam.
+        setExpanded(true)
         feedbackText?.apply {
             text = msg
             visibility = android.view.View.VISIBLE

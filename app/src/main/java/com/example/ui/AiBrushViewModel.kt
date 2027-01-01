@@ -126,7 +126,20 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update {
                 it.copy(
                     calibration = scanned,
-                    feedbackMessage = "Scan layar selesai dari Floating Brush — periksa lalu Konfirmasi & Simpan."
+                    feedbackMessage = if (scanned.isReadyForExecution) {
+                        "Scan selesai, canvas sama dengan yang terkonfirmasi — siap Gambar."
+                    } else {
+                        "Scan layar selesai dari Floating Brush — tekan Simpan di pill atau Konfirmasi & Simpan."
+                    }
+                )
+            }
+        }
+        ExecutionBus.onCalibrationConfirmed = { confirmed ->
+            prefs.saveConfirmedCalibration(confirmed)
+            _uiState.update {
+                it.copy(
+                    calibration = confirmed,
+                    feedbackMessage = "Kalibrasi dikonfirmasi dari Floating Brush & disimpan."
                 )
             }
         }
@@ -138,6 +151,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         ExecutionBus.onPlanFromMcp = null
         ExecutionBus.onCalibrationScanned = null
+        ExecutionBus.onCalibrationConfirmed = null
         viewModelScope.launch { embeddedTailscale.stopNodeAndFunnel() }
         super.onCleared()
     }

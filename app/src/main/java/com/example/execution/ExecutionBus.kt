@@ -4,6 +4,8 @@ import com.example.domain.CalibrationMap
 import com.example.domain.DrawBudgetMode
 import com.example.domain.ExecutionPlan
 import com.example.domain.ExecutionStatus
+import com.example.domain.mergedWithScan
+import com.example.domain.overlayDrawBlockReason
 import com.example.domain.ValidatedStroke
 import com.example.mcp.CapturedFrame
 import com.example.mcp.LocalMcpServer
@@ -61,6 +63,9 @@ object ExecutionBus {
 
     @Volatile
     var onCalibrationScanned: ((CalibrationMap) -> Unit)? = null
+
+    @Volatile
+    var onCalibrationConfirmed: ((CalibrationMap) -> Unit)? = null
 
     private val hostBridge = object : McpHostBridge {
         override fun getCalibration(): CalibrationMap = _activeCalibration.value
@@ -173,11 +178,37 @@ object ExecutionBus {
         return svc.executePlan(plan, calibration)
     }
 
-    fun startCurrentPlanFromOverlay(): Boolean {
-        val plan = _activePlan.value ?: return false
+    fun startCurrentPlanFromOverlay(): Result<Unit> {
+        val plan = _activePlan.value
         val cal = _activeCalibration.value
-        val svc = activeService ?: return false
-        return svc.executePlan(plan, cal)
+        val reason = overlayDrawBlockReason(
+            hasPlan = plan != null,
+            planStrokeCount = plan?.executableStrokes?.size ?: 0,
+            calibration = cal,
+            serviceConnected = activeService != null
+        )
+        if (reason != null || plan == null) {
+            return Result.failure(IllegalStateException(reason ?: "Belum ada rencana gambar."))
+        }
+        val svc = activeService
+            ?: return Result.failure(IllegalStateException("Accessibility mati — aktifkan AI Brush di Pengaturan"))
+        return if (svc.executePlan(plan, cal)) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException("Eksekusi ditolak — periksa kalibrasi canvas"))
+        }
+    }
+
+    /** Konfirmasi eksplisit dari pill overlay (tap Simpan oleh pengguna). */
+    fun confirmCurrentCalibration(): Result<CalibrationMap> {
+        val cal = _activeCalibration.value
+        if (cal.canvas == null) {
+            return Result.failure(IllegalStateException("Canvas belum terdeteksi — tekan Scan dulu"))
+        }
+        val confirmed = cal.copy(confirmedByUser = true)
+        _activeCalibration.value = confirmed
+        onCalibrationConfirmed?.invoke(confirmed)
+        return Result.success(confirmed)
     }
 
     fun setFloatingBrushVisible(visible: Boolean): Boolean {
@@ -253,9 +284,11 @@ object ExecutionBus {
         activeService?.updateFloatingBrushMcpState(false)
     }
 
-    fun notifyCalibrationScanned(cal: CalibrationMap) {
-        _activeCalibration.value = cal
-        onCalibrationScanned?.invoke(cal)
+    fun notifyCalibrationScanned(cal: CalibrationMap): CalibrationMap {
+        val merged = _activeCalibration.value.mergedWithScan(cal)
+        _activeCalibration.value = merged
+        onCalibrationScanned?.invoke(merged)
+        return merged
     }
 
     fun togglePause() {

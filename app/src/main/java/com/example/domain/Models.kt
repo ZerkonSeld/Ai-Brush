@@ -109,6 +109,41 @@ data class CalibrationMap(
         get() = confirmedByUser && canvas != null && canvas.width > 0.05f && canvas.height > 0.05f
 }
 
+/** Canvas hasil scan dianggap sama bila tiap tepi bergeser <= toleransi (fraksi layar). */
+fun NormalizedRect.approxEquals(other: NormalizedRect, tolerance: Float = 0.03f): Boolean =
+    kotlin.math.abs(left - other.left) <= tolerance &&
+        kotlin.math.abs(top - other.top) <= tolerance &&
+        kotlin.math.abs(right - other.right) <= tolerance &&
+        kotlin.math.abs(bottom - other.bottom) <= tolerance
+
+/**
+ * Gabung hasil scan ke kalibrasi aktif. Scan TIDAK boleh menghapus konfirmasi
+ * pengguna bila canvas yang terdeteksi sama dengan yang sudah dikonfirmasi;
+ * canvas berbeda tetap wajib dikonfirmasi ulang (confirmedByUser = false).
+ */
+fun CalibrationMap.mergedWithScan(scanned: CalibrationMap): CalibrationMap {
+    val prevCanvas = canvas
+    val newCanvas = scanned.canvas
+    val keepConfirmed = confirmedByUser && prevCanvas != null && newCanvas != null &&
+        prevCanvas.approxEquals(newCanvas)
+    return if (keepConfirmed) scanned.copy(confirmedByUser = true) else scanned
+}
+
+/** Alasan spesifik tombol Gambar overlay tidak bisa jalan; null = boleh menggambar. */
+fun overlayDrawBlockReason(
+    hasPlan: Boolean,
+    planStrokeCount: Int,
+    calibration: CalibrationMap,
+    serviceConnected: Boolean
+): String? = when {
+    !serviceConnected -> "Accessibility mati — aktifkan AI Brush di Pengaturan"
+    !hasPlan || planStrokeCount <= 0 -> "Belum ada rencana — susun gambar dulu di Studio"
+    calibration.canvas == null -> "Canvas belum terdeteksi — tekan Scan dulu"
+    !calibration.confirmedByUser -> "Canvas OK — tekan Simpan dulu, lalu Gambar"
+    !calibration.isReadyForExecution -> "Canvas terlalu kecil — Scan ulang"
+    else -> null
+}
+
 /** Ringkasan IR scene + error grid untuk decision loop. */
 data class SceneIR(
     val theme: String,

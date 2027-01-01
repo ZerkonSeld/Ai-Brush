@@ -12,6 +12,8 @@ import com.example.domain.RawStrokeCommand
 import com.example.domain.StrokeDecision
 import com.example.domain.ValidatedStroke
 import com.example.domain.VisionCheckResult
+import com.example.domain.mergedWithScan
+import com.example.domain.overlayDrawBlockReason
 import com.example.execution.SafetyGuard
 import com.example.execution.SafetyVerdict
 import com.example.network.NetworkPolicyGuard
@@ -372,5 +374,32 @@ class AiBrushCoreUnitTest {
             ultra.executableStrokes.all { s -> s.points.all { it.x in 0f..50f && it.y in 0f..50f } }
         )
     }
-}
 
+    @Test
+    fun `scan canvas sama tidak menghapus konfirmasi, canvas beda wajib konfirmasi ulang`() {
+        val confirmed = CalibrationMap(
+            canvas = NormalizedRect(0.1f, 0.2f, 0.9f, 0.8f), confirmedByUser = true
+        )
+        val sameScan = CalibrationMap(canvas = NormalizedRect(0.11f, 0.21f, 0.9f, 0.79f))
+        assertTrue(confirmed.mergedWithScan(sameScan).isReadyForExecution)
+        val diffScan = CalibrationMap(canvas = NormalizedRect(0.1f, 0.2f, 0.6f, 0.8f))
+        assertFalse(confirmed.mergedWithScan(diffScan).confirmedByUser)
+        // Belum pernah konfirmasi: scan saja tidak pernah cukup.
+        assertFalse(CalibrationMap().mergedWithScan(sameScan).confirmedByUser)
+    }
+
+    @Test
+    fun `alasan blokir Gambar overlay spesifik dan null bila siap`() {
+        val ready = CalibrationMap(
+            canvas = NormalizedRect(0.1f, 0.2f, 0.9f, 0.8f), confirmedByUser = true
+        )
+        assertNull(overlayDrawBlockReason(true, 10, ready, serviceConnected = true))
+        assertTrue(
+            overlayDrawBlockReason(true, 10, ready.copy(confirmedByUser = false), true)!!
+                .contains("Simpan")
+        )
+        assertTrue(overlayDrawBlockReason(false, 0, ready, true)!!.contains("rencana"))
+        assertTrue(overlayDrawBlockReason(true, 10, CalibrationMap(), true)!!.contains("Scan"))
+        assertTrue(overlayDrawBlockReason(true, 10, ready, false)!!.contains("Accessibility"))
+    }
+}
