@@ -187,6 +187,13 @@ object ExecutionBus {
         return true
     }
 
+    fun reportOverlayError(reason: String) {
+        _floatingBrushEnabled.value = false
+        _status.value = _status.value.copy(
+            statusMessage = "Floating Brush gagal tampil: $reason"
+        )
+    }
+
     fun syncFunnelConfig(config: McpFunnelConfig) {
         _funnelConfig.value = config
         _mcpState.value = _mcpState.value.copy(

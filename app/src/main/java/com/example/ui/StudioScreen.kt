@@ -117,6 +117,67 @@ fun StudioScreen(
                 )
             }
 
+            // Kontrol cepat Floating Bubble langsung di atas agar mudah ditemukan tanpa scroll
+            Surface(
+                color = if (floatingBrushEnabled && accessibilityConnected) {
+                    VerifiedGreen.copy(alpha = 0.12f)
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (floatingBrushEnabled && accessibilityConnected) VerifiedGreen else MaterialTheme.colorScheme.outline
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (floatingBrushEnabled) "Floating Bubble: AKTIF" else "Nyalakan Floating Bubble",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (floatingBrushEnabled && accessibilityConnected) {
+                                VerifiedGreen
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                        Text(
+                            text = when {
+                                !accessibilityConnected -> "Aktifkan Accessibility Service dulu agar bubble tampil di atas Roblox."
+                                floatingBrushEnabled -> "Bubble kuas muncul di tepi layar (geser & ketuk)."
+                                else -> "Bubble melayang untuk Gambar / Scan / MCP (tanpa izin pop-up tambahan)."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    if (!accessibilityConnected) {
+                        FilledTonalButton(
+                            onClick = {
+                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            },
+                            modifier = Modifier.testTag("quick_open_accessibility_button")
+                        ) {
+                            Text("Aktifkan")
+                        }
+                    } else {
+                        androidx.compose.material3.Switch(
+                            checked = floatingBrushEnabled,
+                            onCheckedChange = onToggleFloatingBrush,
+                            modifier = Modifier.testTag("quick_floating_bubble_switch")
+                        )
+                    }
+                }
+            }
+
             // Hero ringkas
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -317,11 +378,11 @@ fun StudioScreen(
 
                     ReadinessRow(
                         title = if (overlayGranted) {
-                            "Izin Pill Overlay aktif"
+                            "Izin Overlay Tambahan aktif"
                         } else {
-                            "Izin Pill Overlay opsional"
+                            "Overlay Tambahan opsional (Bubble pakai Accessibility)"
                         },
-                        ok = overlayGranted,
+                        ok = overlayGranted || accessibilityConnected,
                         actionLabel = "Izin",
                         onAction = {
                             val intent = Intent(
@@ -664,7 +725,7 @@ private fun McpAndFloatingBrushCard(
                     },
                     modifier = Modifier.testTag("open_tailscale_login_button")
                 ) {
-                    Text("Login Tailscale (Browser)")
+                    Text("Buka Admin Tailscale")
                 }
                 if (funnelConfig.enabled) {
                     FilledTonalButton(
@@ -693,7 +754,7 @@ private fun McpAndFloatingBrushCard(
                     value = funnelConfig.publicBaseUrl,
                     onValueChange = onFunnelUrlChange,
                     label = { Text("URL Tailscale Funnel (HTTPS)") },
-                    placeholder = { Text("https://nama-pc.tailxxxx.ts.net") },
+                    placeholder = { Text("https://mcp.tailxxxx.ts.net") },
                     singleLine = true,
                     isError = !urlValid,
                     supportingText = {
@@ -831,7 +892,7 @@ private fun McpAndFloatingBrushCard(
                 }
 
                 Text(
-                    text = "Peringatan: Android tidak bisa menangkap login Tailscale langsung tanpa PC/server Tailscale. Funnel membuka akses publik—bagikan token hanya ke klien AI tepercaya & matikan Funnel setelah selesai.",
+                    text = "Catatan: tombol Admin Tailscale hanya membuka dashboard browser (tidak membuat node 'mcp' otomatis). Untuk node bernama 'mcp', jalankan ./scripts/start-tailscale-funnel.sh (atau tailscale up --hostname=mcp di PC/Linux/perangkat baru). Matikan Funnel setelah selesai.",
                     style = MaterialTheme.typography.bodySmall,
                     color = HonestAmber
                 )

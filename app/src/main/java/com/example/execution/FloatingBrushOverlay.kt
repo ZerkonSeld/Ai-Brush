@@ -22,6 +22,7 @@ import kotlin.math.abs
 class FloatingBrushOverlay(
     private val context: Context,
     private val windowManager: WindowManager,
+    private val useAccessibilityOverlay: Boolean = true,
     private val onDrawClick: () -> Unit,
     private val onScanClick: () -> Unit,
     private val onToggleMcpClick: () -> Unit,
@@ -39,9 +40,11 @@ class FloatingBrushOverlay(
     val isShowing: Boolean get() = rootView != null
 
     @SuppressLint("ClickableViewAccessibility")
-    fun show() {
-        if (!Settings.canDrawOverlays(context)) return
-        if (rootView != null) return
+    fun show(): Result<Unit> {
+        if (!useAccessibilityOverlay && !Settings.canDrawOverlays(context)) {
+            return Result.failure(IllegalStateException("Izin 'Tampil di atas aplikasi lain' belum aktif."))
+        }
+        if (rootView != null) return Result.success(Unit)
 
         val density = context.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
@@ -135,11 +138,13 @@ class FloatingBrushOverlay(
         root.addView(spacer)
         root.addView(bubble)
 
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
+        val type = when {
+            useAccessibilityOverlay -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else -> {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
         }
 
         val params = WindowManager.LayoutParams(
@@ -192,15 +197,17 @@ class FloatingBrushOverlay(
             }
         }
 
-        try {
+        return try {
             windowManager.addView(root, params)
             rootView = root
             panelView = panel
             bubbleView = bubble
             mcpBtn = mcpToggle
             feedbackText = statusHint
-        } catch (_: Exception) {
+            Result.success(Unit)
+        } catch (e: Exception) {
             rootView = null
+            Result.failure(e)
         }
     }
 

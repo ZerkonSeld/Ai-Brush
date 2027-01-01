@@ -107,8 +107,13 @@ class AiBrushAccessibilityService : AccessibilityService() {
     fun setFloatingBrushVisible(visible: Boolean) {
         scope.launch {
             if (visible) {
-                floatingBrush?.show()
-                floatingBrush?.updateMcpRunning(ExecutionBus.mcpState.value.isRunning)
+                val res = floatingBrush?.show()
+                if (res != null && res.isFailure) {
+                    val reason = res.exceptionOrNull()?.message ?: "Overlay ditolak sistem."
+                    ExecutionBus.reportOverlayError(reason)
+                } else {
+                    floatingBrush?.updateMcpRunning(ExecutionBus.mcpState.value.isRunning)
+                }
             } else {
                 floatingBrush?.hide()
             }
@@ -561,7 +566,6 @@ class AiBrushAccessibilityService : AccessibilityService() {
     }
 
     private fun showPill() {
-        if (!Settings.canDrawOverlays(this)) return
         if (pillView != null) return
 
         val wm = windowManager ?: return
@@ -606,12 +610,7 @@ class AiBrushAccessibilityService : AccessibilityService() {
         container.addView(pauseBtn)
         container.addView(stopBtn)
 
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
+        val type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
