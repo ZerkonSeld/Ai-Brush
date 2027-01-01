@@ -1,0 +1,436 @@
+package com.example.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CropFree
+import androidx.compose.material.icons.filled.ImageSearch
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.domain.DrawBudgetMode
+import com.example.domain.ExecutionStatus
+import com.example.ui.theme.HonestAmber
+import com.example.ui.theme.HonestAmberSoft
+import com.example.ui.theme.VerifiedGreen
+
+@Composable
+fun StudioScreen(
+    uiState: AiBrushUiState,
+    executionStatus: ExecutionStatus,
+    accessibilityConnected: Boolean,
+    onPromptChange: (String) -> Unit,
+    onBudgetModeChange: (DrawBudgetMode) -> Unit,
+    onImportReference: (Uri) -> Unit,
+    onRunAiPlan: () -> Unit,
+    onRunFallback: () -> Unit,
+    onOpenCalibration: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onPauseResume: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val overlayGranted = Settings.canDrawOverlays(context)
+    val refPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onImportReference(uri)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 600.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Pill status aktif (muncul jujur saat menggambar: tahap + persen + Pause/Stop saja)
+            if (executionStatus.isRunning || executionStatus.isPaused) {
+                ActiveExecutionPill(
+                    status = executionStatus,
+                    onPauseResume = onPauseResume,
+                    onStop = onStop
+                )
+            }
+
+            // Hero ringkas
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Brush,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier
+                                    .padding(10.dp)
+                                    .size(22.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Perintah Tema",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Roblox Speed Draw · Draw Me · Kleki",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = uiState.themePrompt,
+                        onValueChange = onPromptChange,
+                        label = { Text("Apa yang ingin digambar?") },
+                        minLines = 2,
+                        maxLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("theme_prompt_input")
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DrawBudgetMode.entries.forEach { mode ->
+                            androidx.compose.material3.FilterChip(
+                                selected = uiState.budgetMode == mode,
+                                onClick = { onBudgetModeChange(mode) },
+                                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("budget_chip_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    // Impor gambar target APA SAJA -> Continuous Looping ETF Scribble (Kleki-ready!)
+                    Button(
+                        onClick = {
+                            refPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !uiState.isGeneratingPlan,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("import_reference_button")
+                    ) {
+                        if (uiState.isGeneratingPlan) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Memproses...")
+                        } else {
+                            Icon(Icons.Default.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Impor Gambar Target → Scribble")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onRunAiPlan,
+                            enabled = !uiState.isGeneratingPlan,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("run_ai_plan_button")
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Rencana AI")
+                        }
+                    }
+
+                    // Cadangan prosedural — selalu dilabeli jujur "BUKAN AI"
+                    OutlinedButton(
+                        onClick = onRunFallback,
+                        enabled = !uiState.isGeneratingPlan,
+                        border = BorderStroke(1.dp, HonestAmber.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = HonestAmberSoft.copy(alpha = 0.45f),
+                            contentColor = HonestAmber
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("fallback_preset_button")
+                    ) {
+                        Text("Cadangan Preset · BUKAN AI")
+                    }
+                }
+            }
+
+            // Status jujur Vision model
+            Surface(
+                onClick = onOpenSettings,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                VisionStatusCard(uiState.visionStatus)
+            }
+
+            // Checklist siap eksekusi (Kalibrasi + Accessibility + Overlay)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Kesiapan Eksekusi", style = MaterialTheme.typography.titleMedium)
+
+                    ReadinessRow(
+                        title = if (uiState.calibration.isReadyForExecution) {
+                            "Kalibrasi canvas dikonfirmasi"
+                        } else {
+                            "Kalibrasi canvas belum dikonfirmasi"
+                        },
+                        ok = uiState.calibration.isReadyForExecution,
+                        actionLabel = "Atur",
+                        onAction = onOpenCalibration,
+                        tag = "open_calibration_button"
+                    )
+
+                    ReadinessRow(
+                        title = if (accessibilityConnected) {
+                            "Accessibility Service aktif"
+                        } else {
+                            "Accessibility Service mati"
+                        },
+                        ok = accessibilityConnected,
+                        actionLabel = "Buka",
+                        onAction = {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        tag = "open_accessibility_button"
+                    )
+
+                    ReadinessRow(
+                        title = if (overlayGranted) {
+                            "Izin Pill Overlay aktif"
+                        } else {
+                            "Izin Pill Overlay opsional"
+                        },
+                        ok = overlayGranted,
+                        actionLabel = "Izin",
+                        onAction = {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            context.startActivity(intent)
+                        },
+                        tag = "open_overlay_permission_button"
+                    )
+                }
+            }
+
+            // Ringkasan aturan keamanan singkat
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Layers,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Piksel layar saja · Memblokir Submit, Kembali, Sampah, Toko & tombol berbayar.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadinessRow(
+    title: String,
+    ok: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit,
+    tag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(
+                imageVector = if (ok) Icons.Default.CheckCircle else Icons.Default.CropFree,
+                contentDescription = null,
+                tint = if (ok) VerifiedGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+        }
+        FilledTonalButton(
+            onClick = onAction,
+            modifier = Modifier.testTag(tag)
+        ) {
+            Text(actionLabel)
+        }
+    }
+}
+
+@Composable
+fun ActiveExecutionPill(
+    status: ExecutionStatus,
+    onPauseResume: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        shape = RoundedCornerShape(24.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${status.phase.displayName} · ${status.percent}%",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Text(
+                        text = status.statusMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(
+                        onClick = onPauseResume,
+                        modifier = Modifier.testTag("pill_pause_button"),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Icon(
+                            if (status.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                            contentDescription = if (status.isPaused) "Lanjut" else "Jeda",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Button(
+                        onClick = onStop,
+                        modifier = Modifier.testTag("pill_stop_button"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary
+                        )
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = "Stop", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { status.percent / 100f },
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.secondary,
+                trackColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.25f)
+            )
+        }
+    }
+}

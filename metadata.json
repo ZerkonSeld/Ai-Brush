@@ -1,0 +1,6 @@
+{
+  "name": "AI Brush",
+  "description": "AI-controlled scribble painter for Roblox Speed Draw, Draw Me, and Kleki with 5-layer perception, composition, strict validation, preview, and Accessibility gesture execution.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

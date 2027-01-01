@@ -1,0 +1,130 @@
+package com.example.data
+
+import android.content.Context
+import com.example.domain.CalibrationMap
+import com.example.domain.NormalizedPoint
+import com.example.domain.NormalizedRect
+import com.example.domain.ProviderConfig
+
+/**
+ * Penyimpanan lokal sederhana untuk 3 setting provider & kalibrasi (termasuk zona terlarang)
+ * yang sudah dikonfirmasi pengguna.
+ */
+class LocalPreferences(context: Context) {
+
+    private val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
+    fun loadProvider(): ProviderConfig = ProviderConfig(
+        baseUrl = prefs.getString(KEY_BASE_URL, ProviderConfig.DEFAULT_9ROUTER_URL)
+            ?: ProviderConfig.DEFAULT_9ROUTER_URL,
+        apiKey = prefs.getString(KEY_API_KEY, "") ?: "",
+        model = prefs.getString(KEY_MODEL, "") ?: ""
+    )
+
+    fun saveProvider(config: ProviderConfig) {
+        prefs.edit()
+            .putString(KEY_BASE_URL, config.baseUrl.trim())
+            .putString(KEY_API_KEY, config.apiKey.trim())
+            .putString(KEY_MODEL, config.model.trim())
+            .apply()
+    }
+
+    fun loadCalibration(): CalibrationMap? {
+        if (!prefs.getBoolean(KEY_CAL_CONFIRMED, false)) return null
+        val canvas = readRect(KEY_CANVAS) ?: return null
+        return CalibrationMap(
+            canvas = canvas,
+            pencil = readPoint(KEY_PENCIL),
+            colorPanel = readPoint(KEY_COLOR_PANEL),
+            blackColor = readPoint(KEY_BLACK_COLOR),
+            sizeSlider = readRect(KEY_SIZE_SLIDER),
+            forbiddenZones = readRectList(KEY_FORBIDDEN_ZONES),
+            confirmedByUser = true
+        )
+    }
+
+    fun saveConfirmedCalibration(map: CalibrationMap) {
+        require(map.confirmedByUser) { "Kalibrasi hanya boleh disimpan setelah konfirmasi pengguna." }
+        val editor = prefs.edit()
+        editor.putBoolean(KEY_CAL_CONFIRMED, true)
+        writeRect(editor, KEY_CANVAS, map.canvas)
+        writePoint(editor, KEY_PENCIL, map.pencil)
+        writePoint(editor, KEY_COLOR_PANEL, map.colorPanel)
+        writePoint(editor, KEY_BLACK_COLOR, map.blackColor)
+        writeRect(editor, KEY_SIZE_SLIDER, map.sizeSlider)
+        writeRectList(editor, KEY_FORBIDDEN_ZONES, map.forbiddenZones)
+        editor.apply()
+    }
+
+    fun clearCalibration() {
+        prefs.edit()
+            .remove(KEY_CAL_CONFIRMED)
+            .remove(KEY_CANVAS)
+            .remove(KEY_PENCIL)
+            .remove(KEY_COLOR_PANEL)
+            .remove(KEY_BLACK_COLOR)
+            .remove(KEY_SIZE_SLIDER)
+            .remove(KEY_FORBIDDEN_ZONES)
+            .apply()
+    }
+
+    private fun writePoint(editor: android.content.SharedPreferences.Editor, key: String, p: NormalizedPoint?) {
+        if (p == null) editor.remove(key) else editor.putString(key, "${p.x},${p.y}")
+    }
+
+    private fun readPoint(key: String): NormalizedPoint? {
+        val raw = prefs.getString(key, null) ?: return null
+        val parts = raw.split(",")
+        if (parts.size != 2) return null
+        val x = parts[0].toFloatOrNull() ?: return null
+        val y = parts[1].toFloatOrNull() ?: return null
+        return NormalizedPoint(x, y)
+    }
+
+    private fun writeRect(editor: android.content.SharedPreferences.Editor, key: String, r: NormalizedRect?) {
+        if (r == null) editor.remove(key) else editor.putString(key, "${r.left},${r.top},${r.right},${r.bottom}")
+    }
+
+    private fun readRect(key: String): NormalizedRect? {
+        val raw = prefs.getString(key, null) ?: return null
+        return parseRect(raw)
+    }
+
+    private fun writeRectList(editor: android.content.SharedPreferences.Editor, key: String, list: List<NormalizedRect>) {
+        if (list.isEmpty()) {
+            editor.remove(key)
+        } else {
+            val serialized = list.joinToString(";") { "${it.left},${it.top},${it.right},${it.bottom}" }
+            editor.putString(key, serialized)
+        }
+    }
+
+    private fun readRectList(key: String): List<NormalizedRect> {
+        val raw = prefs.getString(key, null) ?: return emptyList()
+        return raw.split(";").mapNotNull { parseRect(it) }
+    }
+
+    private fun parseRect(raw: String): NormalizedRect? {
+        val parts = raw.split(",")
+        if (parts.size != 4) return null
+        val l = parts[0].toFloatOrNull() ?: return null
+        val t = parts[1].toFloatOrNull() ?: return null
+        val r = parts[2].toFloatOrNull() ?: return null
+        val b = parts[3].toFloatOrNull() ?: return null
+        return NormalizedRect(l, t, r, b)
+    }
+
+    companion object {
+        private const val PREF_NAME = "ai_brush_prefs"
+        private const val KEY_BASE_URL = "provider_base_url"
+        private const val KEY_API_KEY = "provider_api_key"
+        private const val KEY_MODEL = "provider_model"
+        private const val KEY_CAL_CONFIRMED = "cal_confirmed"
+        private const val KEY_CANVAS = "cal_canvas"
+        private const val KEY_PENCIL = "cal_pencil"
+        private const val KEY_COLOR_PANEL = "cal_color_panel"
+        private const val KEY_BLACK_COLOR = "cal_black_color"
+        private const val KEY_SIZE_SLIDER = "cal_size_slider"
+        private const val KEY_FORBIDDEN_ZONES = "cal_forbidden_zones"
+    }
+}

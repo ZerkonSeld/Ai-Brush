@@ -1,0 +1,606 @@
+package com.example.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.composition.ContinuousScribbleTracer
+import com.example.composition.DarknessGrid
+import com.example.composition.HighResField
+import com.example.composition.ScribbleEngine
+import com.example.composition.ScribbleRasterizer
+import com.example.composition.StrokeSimulator
+import com.example.data.LocalPreferences
+import com.example.domain.CalibrationMap
+import com.example.domain.DecisionLogEntry
+import com.example.domain.DrawBudgetMode
+import com.example.domain.DrawPhase
+import com.example.domain.ExecutionPlan
+import com.example.domain.NormalizedPoint
+import com.example.domain.NormalizedRect
+import com.example.domain.ProviderConfig
+import com.example.domain.RegionBox
+import com.example.domain.SceneIR
+import com.example.domain.VisionCheckResult
+import com.example.execution.ExecutionBus
+import com.example.network.OpenAiCompatibleProvider
+import com.example.perception.PerceptionAnalyzer
+import com.example.validation.StrokeValidator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+
+enum class StudioTab(val label: String) {
+    STUDIO("Studio"),
+    CALIBRATION("Kalibrasi"),
+    PREVIEW("Preview")
+}
+
+data class AiBrushUiState(
+    val activeTab: StudioTab = StudioTab.STUDIO,
+    val themePrompt: String = "Profil samping pria berjanggut gaya scribble art",
+    val budgetMode: DrawBudgetMode = DrawBudgetMode.KLEKI_ULTRA,
+    val provider: ProviderConfig = ProviderConfig(),
+    val visionStatus: VisionCheckResult = VisionCheckResult.Unknown,
+    val showSettingsSheet: Boolean = false,
+    val calibration: CalibrationMap = CalibrationMap(),
+    val screenshotBitmap: Bitmap? = null,
+    val isAnalyzingScreenshot: Boolean = false,
+    val isGeneratingPlan: Boolean = false,
+    val showInternalScaffoldInPreview: Boolean = false,
+    val showTargetInPreview: Boolean = false,
+    val plan: ExecutionPlan? = null,
+    val previewBitmap: Bitmap? = null,
+    val targetPreviewBitmap: Bitmap? = null,
+    val importedField: HighResField? = null,
+    val feedbackMessage: String? = null,
+    val shouldAutoMinimize: Boolean = false
+)
+
+class AiBrushViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = LocalPreferences(application)
+    private val providerClient = OpenAiCompatibleProvider()
+
+    private val _uiState = MutableStateFlow(
+        AiBrushUiState(
+            provider = prefs.loadProvider(),
+            calibration = prefs.loadCalibration() ?: CalibrationMap()
+        )
+    )
+    val uiState: StateFlow<AiBrushUiState> = _uiState.asStateFlow()
+
+    val executionStatus = ExecutionBus.status
+    val accessibilityConnected = ExecutionBus.serviceConnected
+
+    init {
+        // Bangun satu preview awal prosedural (dilabeli BUKAN AI) di background agar user
+        // langsung bisa menilai kualitas scribble render tanpa freeze UI.
+        generateFallbackPreview(_uiState.value.themePrompt, switchTab = false)
+    }
+
+    fun selectTab(tab: StudioTab) {
+        _uiState.update { it.copy(activeTab = tab, feedbackMessage = null) }
+    }
+
+    fun setThemePrompt(text: String) {
+        _uiState.update { it.copy(themePrompt = text) }
+    }
+
+    fun setBudgetMode(mode: DrawBudgetMode) {
+        _uiState.update { it.copy(budgetMode = mode) }
+    }
+
+    fun openSettings(open: Boolean) {
+        _uiState.update { it.copy(showSettingsSheet = open) }
+    }
+
+    fun updateProvider(baseUrl: String, apiKey: String, model: String) {
+        val cfg = ProviderConfig(baseUrl = baseUrl, apiKey = apiKey, model = model)
+        prefs.saveProvider(cfg)
+        _uiState.update { it.copy(provider = cfg, visionStatus = VisionCheckResult.Unknown) }
+    }
+
+    fun apply9RouterPreset() {
+        val cur = _uiState.value.provider
+        updateProvider(
+            baseUrl = ProviderConfig.DEFAULT_9ROUTER_URL,
+            apiKey = cur.apiKey,
+            model = cur.model
+        )
+        _uiState.update { it.copy(feedbackMessage = "Preset 9Router lokal diterapkan (key boleh kosong).") }
+    }
+
+    fun testConnectionAndVision() {
+        val cfg = _uiState.value.provider
+        prefs.saveProvider(cfg)
+        _uiState.update { it.copy(visionStatus = VisionCheckResult.Checking("Menguji chat & kemampuan vision asli...")) }
+        viewModelScope.launch {
+            val result = providerClient.testConnectionAndVision(cfg)
+            _uiState.update { it.copy(visionStatus = result) }
+        }
+    }
+
+    fun loadAndAnalyzeScreenshot(uri: Uri) {
+        _uiState.update { it.copy(isAnalyzingScreenshot = true, feedbackMessage = null) }
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val decoded = withContext(Dispatchers.IO) {
+                try {
+                    ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                        val raw = BitmapFactory.decodeStream(stream, null, opts) ?: return@use null
+                        // Downscale gambar besar agar memori aman & tidak freeze/ANR
+                        scaleDownBitmap(raw, maxSide = 1280)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (decoded == null) {
+                _uiState.update {
+                    it.copy(
+                        isAnalyzingScreenshot = false,
+                        feedbackMessage = "Gagal membaca gambar screenshot."
+                    )
+                }
+                return@launch
+            }
+            val detected = withContext(Dispatchers.Default) {
+                PerceptionAnalyzer.analyzeBitmap(decoded)
+            }
+            _uiState.update {
+                it.copy(
+                    screenshotBitmap = decoded,
+                    calibration = detected,
+                    isAnalyzingScreenshot = false,
+                    feedbackMessage = "Analisis piksel selesai. Periksa marker lalu tekan Konfirmasi & Simpan."
+                )
+            }
+        }
+    }
+
+    fun updateCanvasRect(rect: NormalizedRect) {
+        val clamped = NormalizedRect(
+            left = rect.left.coerceIn(0f, 0.9f),
+            top = rect.top.coerceIn(0f, 0.9f),
+            right = rect.right.coerceIn((rect.left + 0.08f).coerceIn(0.08f, 1f), 1f),
+            bottom = rect.bottom.coerceIn((rect.top + 0.08f).coerceIn(0.08f, 1f), 1f)
+        )
+        _uiState.update {
+            it.copy(calibration = it.calibration.copy(canvas = clamped, confirmedByUser = false))
+        }
+    }
+
+    fun updateMarker(kind: String, point: NormalizedPoint?) {
+        val clamped = point?.let { NormalizedPoint(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+        _uiState.update { st ->
+            val updated = when (kind) {
+                "pencil" -> st.calibration.copy(pencil = clamped, confirmedByUser = false)
+                "colorPanel" -> st.calibration.copy(colorPanel = clamped, confirmedByUser = false)
+                "blackColor" -> st.calibration.copy(blackColor = clamped, confirmedByUser = false)
+                else -> st.calibration
+            }
+            st.copy(calibration = updated)
+        }
+    }
+
+    fun addForbiddenZone(rect: NormalizedRect) {
+        val clamped = NormalizedRect(
+            left = rect.left.coerceIn(0f, 0.96f),
+            top = rect.top.coerceIn(0f, 0.96f),
+            right = rect.right.coerceIn((rect.left + 0.04f).coerceIn(0.04f, 1f), 1f),
+            bottom = rect.bottom.coerceIn((rect.top + 0.04f).coerceIn(0.04f, 1f), 1f)
+        )
+        _uiState.update { st ->
+            st.copy(
+                calibration = st.calibration.copy(
+                    forbiddenZones = st.calibration.forbiddenZones + clamped,
+                    confirmedByUser = false
+                )
+            )
+        }
+    }
+
+    fun clearForbiddenZones() {
+        _uiState.update { st ->
+            st.copy(
+                calibration = st.calibration.copy(
+                    forbiddenZones = emptyList(),
+                    confirmedByUser = false
+                ),
+                feedbackMessage = "Semua zona terlarang dihapus."
+            )
+        }
+    }
+
+    fun confirmAndSaveCalibration() {
+        val cur = _uiState.value.calibration
+        if (cur.canvas == null) {
+            _uiState.update { it.copy(feedbackMessage = "Canvas masih null. Geser atau tetapkan kotak canvas dulu.") }
+            return
+        }
+        val confirmed = cur.copy(confirmedByUser = true)
+        prefs.saveConfirmedCalibration(confirmed)
+        _uiState.update {
+            it.copy(
+                calibration = confirmed,
+                feedbackMessage = "Kalibrasi dikonfirmasi & disimpan."
+            )
+        }
+    }
+
+    fun resetCalibration() {
+        prefs.clearCalibration()
+        _uiState.update {
+            it.copy(
+                calibration = CalibrationMap(),
+                feedbackMessage = "Kalibrasi dihapus."
+            )
+        }
+    }
+
+    fun toggleScaffoldOverlay() {
+        val nextShow = !_uiState.value.showInternalScaffoldInPreview
+        _uiState.update { it.copy(showInternalScaffoldInPreview = nextShow, showTargetInPreview = false) }
+        val plan = _uiState.value.plan ?: return
+        renderPlanToBitmapAsync(plan, nextShow)
+    }
+
+    fun toggleTargetComparison() {
+        _uiState.update { it.copy(showTargetInPreview = !it.showTargetInPreview) }
+    }
+
+    /**
+     * Impor gambar target APA SAJA via Photo Picker -> analisis HighResField (256x256 Sobel+ETF)
+     * -> Continuous Looping Ballpoint Scribble siap untuk kleki.com atau Roblox.
+     */
+    fun importReferenceAndTrace(uri: Uri) {
+        _uiState.update { it.copy(isGeneratingPlan = true, feedbackMessage = "Menganalisis gambar target & merencanakan loop scribble...") }
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val decoded = withContext(Dispatchers.IO) {
+                try {
+                    ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                        val raw = BitmapFactory.decodeStream(stream, null, opts) ?: return@use null
+                        scaleDownBitmap(raw, maxSide = 768)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (decoded == null) {
+                _uiState.update {
+                    it.copy(isGeneratingPlan = false, feedbackMessage = "Gagal membuka gambar referensi.")
+                }
+                return@launch
+            }
+
+            val mode = _uiState.value.budgetMode
+            val theme = _uiState.value.themePrompt.ifBlank { "Potret Referensi" }
+            val result = withContext(Dispatchers.Default) {
+                val pixels = IntArray(decoded.width * decoded.height)
+                decoded.getPixels(pixels, 0, decoded.width, 0, 0, decoded.width, decoded.height)
+                val field = HighResField.fromArgb(pixels, decoded.width, decoded.height)
+                val plan = ContinuousScribbleTracer.traceFromField(
+                    field = field,
+                    theme = theme,
+                    sourceLabel = "Photo-to-Scribble · ${mode.label} (BUKAN AI Gen)",
+                    isAiGenerated = false,
+                    budgetMode = mode,
+                    seed = (System.currentTimeMillis() and 0xFFFF).toInt()
+                )
+                val renderBmp = renderToBitmap(plan, includeScaffold = false, size = 800)
+                val tgtPixels = field.toGrayscaleArgb(800, 800)
+                val tgtBmp = Bitmap.createBitmap(tgtPixels, 800, 800, Bitmap.Config.ARGB_8888)
+                Triple(field, plan, renderBmp to tgtBmp)
+            }
+            decoded.recycle()
+
+            _uiState.update {
+                it.copy(
+                    importedField = result.first,
+                    plan = result.second,
+                    previewBitmap = result.third.first,
+                    targetPreviewBitmap = result.third.second,
+                    showTargetInPreview = false,
+                    showInternalScaffoldInPreview = false,
+                    isGeneratingPlan = false,
+                    activeTab = StudioTab.PREVIEW,
+                    feedbackMessage = "Siap! ${result.second.executableStrokes.size} rantai ballpoint kontinu (${mode.label})."
+                )
+            }
+        }
+    }
+
+    /** Ulangi trace dari gambar target yang sudah diimpor (bila ada) dengan mode timer saat ini. */
+    fun retraceImportedReference() {
+        val field = _uiState.value.importedField ?: run {
+            generateFallbackPreview(_uiState.value.themePrompt, switchTab = true)
+            return
+        }
+        val mode = _uiState.value.budgetMode
+        val theme = _uiState.value.themePrompt.ifBlank { "Potret Referensi" }
+        _uiState.update { it.copy(isGeneratingPlan = true, feedbackMessage = "Menghitung ulang loop scribble (${mode.label})...") }
+        viewModelScope.launch {
+            val (plan, bmp) = withContext(Dispatchers.Default) {
+                val p = ContinuousScribbleTracer.traceFromField(
+                    field = field,
+                    theme = theme,
+                    sourceLabel = "Photo-to-Scribble · ${mode.label} (BUKAN AI Gen)",
+                    isAiGenerated = false,
+                    budgetMode = mode,
+                    seed = (System.currentTimeMillis() and 0xFFFF).toInt()
+                )
+                p to renderToBitmap(p, includeScaffold = false, size = 800)
+            }
+            _uiState.update {
+                it.copy(
+                    plan = plan,
+                    previewBitmap = bmp,
+                    showTargetInPreview = false,
+                    isGeneratingPlan = false,
+                    feedbackMessage = "Trace ulang selesai: ${plan.executableStrokes.size} rantai."
+                )
+            }
+        }
+    }
+
+    /**
+     * Cadangan prosedural — selalu dilabeli jujur "BUKAN AI".
+     */
+    fun generateFallbackPreview(theme: String = _uiState.value.themePrompt, switchTab: Boolean = true) {
+        _uiState.update { it.copy(isGeneratingPlan = true, feedbackMessage = null) }
+        viewModelScope.launch {
+            val seed = (System.currentTimeMillis() and 0xFFFF).toInt()
+            val mode = _uiState.value.budgetMode
+            val plan = withContext(Dispatchers.Default) {
+                ScribbleEngine.buildFallbackPlan(
+                    theme = theme.ifBlank { "Profil samping berjanggut" },
+                    seed = if (switchTab) seed else 42,
+                    budgetMode = mode
+                )
+            }
+            val showScaffold = _uiState.value.showInternalScaffoldInPreview
+            val bmp = withContext(Dispatchers.Default) {
+                renderToBitmap(plan, showScaffold)
+            }
+            _uiState.update {
+                it.copy(
+                    plan = plan,
+                    previewBitmap = bmp,
+                    isGeneratingPlan = false,
+                    activeTab = if (switchTab) StudioTab.PREVIEW else it.activeTab,
+                    feedbackMessage = if (switchTab) "Cadangan prosedural (BUKAN AI) siap di-preview." else it.feedbackMessage
+                )
+            }
+        }
+    }
+
+    /**
+     * Loop AI Vision nyata: HANYA berjalan bila model telah terverifikasi vision.
+     * Menolak berpura-pura vision bila model teks saja atau belum dites.
+     */
+    fun runAiVisionPlan() {
+        val st = _uiState.value
+        val vision = st.visionStatus
+        if (vision !is VisionCheckResult.VisionCapable) {
+            val msg = when (vision) {
+                is VisionCheckResult.TextOnlyHonest ->
+                    "Model teks saja tidak bisa melihat canvas. Gunakan model vision atau pilih Cadangan Preset (BUKAN AI)."
+                else ->
+                    "Uji koneksi & pastikan model mendukung vision di Pengaturan terlebih dahulu."
+            }
+            _uiState.update { it.copy(feedbackMessage = msg, showSettingsSheet = true) }
+            return
+        }
+
+        _uiState.update { it.copy(isGeneratingPlan = true, feedbackMessage = "AI vision sedang merencanakan stroke...") }
+        viewModelScope.launch {
+            val theme = st.themePrompt.ifBlank { "Profil samping berjanggut" }
+            val currentGrid = DarknessGrid()
+            val targetGrid = com.example.composition.TargetFieldGenerator.buildForTheme(theme).darkness
+            val initialErr = currentGrid.meanSquaredError(targetGrid)
+            val strokes = mutableListOf<com.example.domain.ValidatedStroke>()
+            val logs = mutableListOf<DecisionLogEntry>()
+            var grid = currentGrid
+
+            val stages = listOf(DrawPhase.GESTURE, DrawPhase.CONTOUR, DrawPhase.SHADING)
+            var lastError: String? = null
+
+            for ((idx, phase) in stages.withIndex()) {
+                val focus = grid.computeDeficits(targetGrid, cellSize = 10, minDeficit = 0.05f).firstOrNull()
+                val sceneIr = SceneIR(
+                    theme = theme,
+                    phase = phase,
+                    macroFormsReady = idx >= 2,
+                    meanError = grid.meanAbsoluteError(targetGrid),
+                    maxDeficitRegion = focus,
+                    topDeficits = grid.computeDeficits(targetGrid, cellSize = 10).take(3),
+                    committedStrokeCount = strokes.size,
+                    rejectedBatchCount = logs.count { !it.accepted }
+                )
+
+                val pngBytes = withContext(Dispatchers.Default) {
+                    val tempPlan = ExecutionPlan(
+                        theme = theme,
+                        strokes = strokes.toList(),
+                        internalScaffold = emptyList(),
+                        decisionLogs = emptyList(),
+                        errorBefore = initialErr,
+                        errorAfter = grid.meanSquaredError(targetGrid),
+                        isAiGenerated = true,
+                        sourceLabel = "AI Vision (${vision.model})",
+                        macroFormsReady = idx >= 2
+                    )
+                    bitmapToPngBytes(renderToBitmap(tempPlan, includeScaffold = false, size = 320))
+                }
+
+                val rawResp = providerClient.requestVisionDecisionJson(st.provider, sceneIr, pngBytes)
+                if (rawResp.isFailure) {
+                    lastError = rawResp.exceptionOrNull()?.message ?: "Gagal menghubungi provider."
+                    break
+                }
+
+                val (validated, repairs) = StrokeValidator.parseValidateWithRepair(
+                    initialRaw = rawResp.getOrThrow(),
+                    macroFormsReady = idx >= 2
+                ) { errors, _ ->
+                    val retry = providerClient.requestVisionDecisionJson(st.provider, sceneIr, pngBytes, errors)
+                    retry.getOrNull()
+                }
+
+                if (validated.validStrokes.isNotEmpty()) {
+                    val commit = StrokeSimulator.tryCommit(grid, targetGrid, validated.validStrokes)
+                    if (commit.accepted) {
+                        grid = commit.nextGrid
+                        strokes.addAll(validated.validStrokes)
+                    }
+                    logs.add(
+                        DecisionLogEntry(
+                            stepIndex = idx,
+                            phase = phase,
+                            diagnosis = "Respons AI vision tahap ${phase.displayName} (repair=$repairs).",
+                            focusRegion = focus?.box ?: RegionBox("full", 0, 0, 50, 50),
+                            targetValue = validated.validStrokes.first().decision.targetValue,
+                            directionDeg = validated.validStrokes.first().decision.directionDeg,
+                            reason = commit.reason,
+                            accepted = commit.accepted,
+                            errorBefore = commit.errorBefore,
+                            errorAfter = commit.errorAfter,
+                            strokeCount = validated.validStrokes.size,
+                            repairAttempts = repairs
+                        )
+                    )
+                } else {
+                    lastError = validated.issues.firstOrNull()?.message ?: "AI tidak mengirim stroke valid."
+                }
+            }
+
+            if (strokes.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        isGeneratingPlan = false,
+                        feedbackMessage = "AI Vision tidak menghasilkan stroke valid: ${lastError ?: "unknown"}."
+                    )
+                }
+                return@launch
+            }
+
+            val plan = ExecutionPlan(
+                theme = theme,
+                strokes = strokes,
+                internalScaffold = emptyList(),
+                decisionLogs = logs,
+                errorBefore = initialErr,
+                errorAfter = grid.meanSquaredError(targetGrid),
+                isAiGenerated = true,
+                sourceLabel = "AI Vision · ${vision.model}",
+                macroFormsReady = strokes.size >= 4
+            )
+            val bmp = withContext(Dispatchers.Default) {
+                renderToBitmap(plan, _uiState.value.showInternalScaffoldInPreview)
+            }
+            _uiState.update {
+                it.copy(
+                    plan = plan,
+                    previewBitmap = bmp,
+                    isGeneratingPlan = false,
+                    activeTab = StudioTab.PREVIEW,
+                    feedbackMessage = "Rencana AI Vision selesai (${plan.executableStrokes.size} stroke)."
+                )
+            }
+        }
+    }
+
+    fun startDrawingOnScreen() {
+        val st = _uiState.value
+        val plan = st.plan ?: run {
+            _uiState.update { it.copy(feedbackMessage = "Belum ada rencana gambar.") }
+            return
+        }
+        if (!st.calibration.isReadyForExecution) {
+            _uiState.update {
+                it.copy(
+                    activeTab = StudioTab.CALIBRATION,
+                    feedbackMessage = "Konfirmasi kalibrasi canvas dulu sebelum menggambar."
+                )
+            }
+            return
+        }
+        if (!ExecutionBus.serviceConnected.value) {
+            _uiState.update {
+                it.copy(feedbackMessage = "Aktifkan Accessibility Service AI Brush di Pengaturan Android terlebih dahulu.")
+            }
+            return
+        }
+        val started = ExecutionBus.startPlan(plan, st.calibration)
+        if (started) {
+            // Auto-close panel / minimize agar tidak menutupi layar saat menggambar
+            _uiState.update {
+                it.copy(
+                    showSettingsSheet = false,
+                    shouldAutoMinimize = true,
+                    feedbackMessage = "Eksekusi dimulai. Panel ditutup otomatis."
+                )
+            }
+        }
+    }
+
+    fun consumeAutoMinimize() {
+        _uiState.update { it.copy(shouldAutoMinimize = false) }
+    }
+
+    fun pauseOrResume() = ExecutionBus.togglePause()
+    fun stopDrawing() = ExecutionBus.stop()
+
+    fun dismissFeedback() {
+        _uiState.update { it.copy(feedbackMessage = null) }
+    }
+
+    private fun renderPlanToBitmapAsync(plan: ExecutionPlan, includeScaffold: Boolean) {
+        viewModelScope.launch {
+            val bmp = withContext(Dispatchers.Default) {
+                renderToBitmap(plan, includeScaffold)
+            }
+            _uiState.update { it.copy(previewBitmap = bmp) }
+        }
+    }
+
+    private fun renderToBitmap(
+        plan: ExecutionPlan,
+        includeScaffold: Boolean,
+        size: Int = 640
+    ): Bitmap {
+        val pixels = ScribbleRasterizer.renderPlan(
+            plan = plan,
+            width = size,
+            height = size,
+            includeInternalScaffold = includeScaffold
+        )
+        return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun bitmapToPngBytes(bitmap: Bitmap): ByteArray {
+        val bos = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 90, bos)
+        return bos.toByteArray()
+    }
+
+    private fun scaleDownBitmap(src: Bitmap, maxSide: Int): Bitmap {
+        val maxDim = maxOf(src.width, src.height)
+        if (maxDim <= maxSide) return src
+        val ratio = maxSide.toFloat() / maxDim
+        val nw = (src.width * ratio).toInt().coerceAtLeast(1)
+        val nh = (src.height * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(src, nw, nh, true)
+    }
+}

@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">AI Brush</string>
+    <string name="accessibility_service_label">AI Brush Gesture Executor</string>
+    <string name="accessibility_service_description">Mengirim stroke gambar terkalibrasi di dalam area canvas yang telah dikonfirmasi pengguna. Tidak membaca memori aplikasi lain dan memblokir tombol Submit, Kembali, Sampah, atau Toko.</string>
+    <string name="action_close">Tutup</string>
+    <string name="action_exit">Keluar</string>
+    <string name="action_pause">Jeda</string>
+    <string name="action_resume">Lanjut</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_draw">Gambar</string>
+    <string name="action_retry">Ulang</string>
+    <string name="action_confirm_save">Konfirmasi &amp; Simpan</string>
+    <string name="action_test_connection">Test Koneksi</string>
+    <string name="action_pick_screenshot">Pilih Screenshot</string>
+    <string name="action_fallback_template">Cadangan Preset (BUKAN AI)</string>
+    <string name="not_ai_badge">BUKAN AI</string>
+    <string name="internal_scaffold_badge">SCAFFOLD INTERNAL — TIDAK DIGAMBAR</string>
+</resources>
