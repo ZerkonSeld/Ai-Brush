@@ -113,6 +113,26 @@ object SafetyGuard {
         return SafetyVerdict.Allowed
     }
 
+    fun checkToolTap(
+        point: NormalizedPoint,
+        calibration: CalibrationMap,
+        toolName: String
+    ): SafetyVerdict {
+        if (isLabelForbidden(toolName)) {
+            return SafetyVerdict.Blocked("Alat/label '$toolName' terlarang untuk diketuk AI.")
+        }
+        if (!calibration.confirmedByUser) {
+            return SafetyVerdict.Blocked("Kalibrasi belum dikonfirmasi pengguna.")
+        }
+        if (point.x !in 0f..1f || point.y !in 0f..1f) {
+            return SafetyVerdict.Blocked("Koordinat alat di luar batas layar.")
+        }
+        if (calibration.forbiddenZones.any { it.contains(point.x, point.y) }) {
+            return SafetyVerdict.Blocked("Posisi alat '$toolName' berada di dalam zona terlarang.")
+        }
+        return SafetyVerdict.Allowed
+    }
+
     fun filterForbiddenZones(
         zones: List<NormalizedRect>,
         canvas: NormalizedRect

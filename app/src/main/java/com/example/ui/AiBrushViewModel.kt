@@ -79,11 +79,39 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
 
     val executionStatus = ExecutionBus.status
     val accessibilityConnected = ExecutionBus.serviceConnected
+    val floatingBrushEnabled = ExecutionBus.floatingBrushEnabled
+    val mcpState = ExecutionBus.mcpState
 
     init {
+        ExecutionBus.syncCalibration(_uiState.value.calibration)
+        ExecutionBus.onPlanFromMcp = { plan ->
+            renderPlanToBitmapAsync(plan, includeScaffold = false)
+            _uiState.update {
+                it.copy(
+                    plan = plan,
+                    showTargetInPreview = false,
+                    showInternalScaffoldInPreview = false,
+                    feedbackMessage = "Rencana diperbarui dari MCP (${plan.executableStrokes.size} stroke)."
+                )
+            }
+        }
+        ExecutionBus.onCalibrationScanned = { scanned ->
+            _uiState.update {
+                it.copy(
+                    calibration = scanned,
+                    feedbackMessage = "Scan layar selesai dari Floating Brush — periksa lalu Konfirmasi & Simpan."
+                )
+            }
+        }
         // Bangun satu preview awal prosedural (dilabeli BUKAN AI) di background agar user
         // langsung bisa menilai kualitas scribble render tanpa freeze UI.
         generateFallbackPreview(_uiState.value.themePrompt, switchTab = false)
+    }
+
+    override fun onCleared() {
+        ExecutionBus.onPlanFromMcp = null
+        ExecutionBus.onCalibrationScanned = null
+        super.onCleared()
     }
 
     fun selectTab(tab: StudioTab) {
@@ -168,15 +196,14 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateCanvasRect(rect: NormalizedRect) {
-        val clamped = NormalizedRect(
-            left = rect.left.coerceIn(0f, 0.9f),
-            top = rect.top.coerceIn(0f, 0.9f),
-            right = rect.right.coerceIn((rect.left + 0.08f).coerceIn(0.08f, 1f), 1f),
-            bottom = rect.bottom.coerceIn((rect.top + 0.08f).coerceIn(0.08f, 1f), 1f)
-        )
-        _uiState.update {
-            it.copy(calibration = it.calibration.copy(canvas = clamped, confirmedByUser = false))
-        }
+        val left = minOf(rect.left, rect.right).coerceIn(0f, 0.92f)
+        val top = minOf(rect.top, rect.bottom).coerceIn(0f, 0.92f)
+        val right = maxOf(rect.left, rect.right).coerceIn((left + 0.08f).coerceAtMost(1f), 1f)
+        val bottom = maxOf(rect.top, rect.bottom).coerceIn((top + 0.08f).coerceAtMost(1f), 1f)
+        val clamped = NormalizedRect(left = left, top = top, right = right, bottom = bottom)
+        val updated = _uiState.value.calibration.copy(canvas = clamped, confirmedByUser = false)
+        ExecutionBus.syncCalibration(updated)
+        _uiState.update { it.copy(calibration = updated) }
     }
 
     fun updateMarker(kind: String, point: NormalizedPoint?) {
@@ -221,6 +248,17 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun applyRobloxSpeedDrawPreset() {
+        val preset = com.example.perception.RobloxPresets.speedDrawLandscape()
+        ExecutionBus.syncCalibration(preset)
+        _uiState.update {
+            it.copy(
+                calibration = preset,
+                feedbackMessage = "Preset Roblox Speed Draw dimuat (6 zona terlarang terkunci). Periksa & tekan Konfirmasi."
+            )
+        }
+    }
+
     fun confirmAndSaveCalibration() {
         val cur = _uiState.value.calibration
         if (cur.canvas == null) {
@@ -229,6 +267,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
         }
         val confirmed = cur.copy(confirmedByUser = true)
         prefs.saveConfirmedCalibration(confirmed)
+        ExecutionBus.syncCalibration(confirmed)
         _uiState.update {
             it.copy(
                 calibration = confirmed,
@@ -239,11 +278,46 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
 
     fun resetCalibration() {
         prefs.clearCalibration()
+        val empty = CalibrationMap()
+        ExecutionBus.syncCalibration(empty)
         _uiState.update {
             it.copy(
-                calibration = CalibrationMap(),
+                calibration = empty,
                 feedbackMessage = "Kalibrasi dihapus."
             )
+        }
+    }
+
+    fun toggleFloatingBrush(enabled: Boolean) {
+        val attached = ExecutionBus.setFloatingBrushVisible(enabled)
+        _uiState.update {
+            it.copy(
+                feedbackMessage = when {
+                    !enabled -> "Floating Brush disembunyikan."
+                    attached -> "Floating Brush aktif di tepi layar (geser bebas, ketuk untuk Gambar/Scan/MCP)."
+                    else -> "Status Floating Brush disimpan. Aktifkan Accessibility Service & Izin Overlay agar tampil."
+                }
+            )
+        }
+    }
+
+    fun toggleMcpServer() {
+        val res = ExecutionBus.toggleMcpServer()
+        if (res.isFailure) {
+            _uiState.update {
+                it.copy(feedbackMessage = "Gagal membuka server MCP lokal: ${res.exceptionOrNull()?.message}")
+            }
+        } else {
+            val running = res.getOrDefault(false)
+            _uiState.update {
+                it.copy(
+                    feedbackMessage = if (running) {
+                        "MCP Bridge aktif di http://127.0.0.1:20129/mcp (tanpa API key di aplikasi)."
+                    } else {
+                        "MCP Bridge dihentikan."
+                    }
+                )
+            }
         }
     }
 
@@ -305,6 +379,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
             }
             decoded.recycle()
 
+            ExecutionBus.syncPlan(result.second)
             _uiState.update {
                 it.copy(
                     importedField = result.first,
@@ -373,6 +448,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
             val bmp = withContext(Dispatchers.Default) {
                 renderToBitmap(plan, showScaffold)
             }
+            ExecutionBus.syncPlan(plan)
             _uiState.update {
                 it.copy(
                     plan = plan,

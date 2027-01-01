@@ -278,7 +278,11 @@ object PerceptionAnalyzer {
                 }
 
                 val distinctHues = hueBuckets.count { it }
-                if (distinctHues >= 3 && count >= 12) {
+                val normW = (maxX - minX + 1).toFloat() / cols
+                val normH = (maxY - minY + 1).toFloat() / rows
+                val isTallSidebarStack = normH > 0.34f && normW < 0.25f
+                val isOversizedSceneProp = normW * normH > 0.22f
+                if (distinctHues >= 4 && count >= 12 && !isTallSidebarStack && !isOversizedSceneProp) {
                     val score = distinctHues * 100 + count
                     if (score > bestScore) {
                         bestScore = score

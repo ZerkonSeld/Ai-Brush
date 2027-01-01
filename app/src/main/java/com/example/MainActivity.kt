@@ -75,6 +75,8 @@ fun AiBrushApp(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val executionStatus by viewModel.executionStatus.collectAsStateWithLifecycle()
     val accessibilityConnected by viewModel.accessibilityConnected.collectAsStateWithLifecycle()
+    val floatingBrushEnabled by viewModel.floatingBrushEnabled.collectAsStateWithLifecycle()
+    val mcpState by viewModel.mcpState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState.feedbackMessage) {
@@ -160,6 +162,8 @@ fun AiBrushApp(
                     uiState = uiState,
                     executionStatus = executionStatus,
                     accessibilityConnected = accessibilityConnected,
+                    floatingBrushEnabled = floatingBrushEnabled,
+                    mcpState = mcpState,
                     onPromptChange = viewModel::setThemePrompt,
                     onBudgetModeChange = viewModel::setBudgetMode,
                     onImportReference = viewModel::importReferenceAndTrace,
@@ -167,6 +171,8 @@ fun AiBrushApp(
                     onRunFallback = { viewModel.generateFallbackPreview(uiState.themePrompt, switchTab = true) },
                     onOpenCalibration = { viewModel.selectTab(StudioTab.CALIBRATION) },
                     onOpenSettings = { viewModel.openSettings(true) },
+                    onToggleFloatingBrush = viewModel::toggleFloatingBrush,
+                    onToggleMcp = viewModel::toggleMcpServer,
                     onPauseResume = viewModel::pauseOrResume,
                     onStop = viewModel::stopDrawing
                 )
@@ -177,6 +183,7 @@ fun AiBrushApp(
                     onUpdateMarker = viewModel::updateMarker,
                     onAddForbiddenZone = viewModel::addForbiddenZone,
                     onClearForbiddenZones = viewModel::clearForbiddenZones,
+                    onApplyRobloxPreset = viewModel::applyRobloxSpeedDrawPreset,
                     onConfirmSave = viewModel::confirmAndSaveCalibration,
                     onReset = viewModel::resetCalibration
                 )

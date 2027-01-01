@@ -193,5 +193,176 @@ class ExampleRobolectricTest {
         assertTrue(renderFile.exists() && renderFile.length() > 25_000)
         assertTrue(targetFile.exists() && targetFile.length() > 20_000)
     }
+
+    @Test
+    fun `perception detects real Roblox Speed Draw screenshot canvas and keeps hidden tools null`() {
+        val candidates = listOf(
+            File("../public/assets/aistudio/Screenshot_2026-12-31-23-21-22-103_com.roblox.client_7e0cd2ee.jpg"),
+            File("public/assets/aistudio/Screenshot_2026-12-31-23-21-22-103_com.roblox.client_7e0cd2ee.jpg")
+        )
+        val refFile = candidates.firstOrNull { it.exists() } ?: return
+        val bmp = android.graphics.BitmapFactory.decodeFile(refFile.absolutePath)
+            ?: throw AssertionError("Gagal decode screenshot Roblox")
+
+        val detected = com.example.perception.PerceptionAnalyzer.analyzeBitmap(bmp)
+        println(
+            "ROBLOX_DETECT size=${bmp.width}x${bmp.height} canvas=${detected.canvas} " +
+                "pencil=${detected.pencil} panel=${detected.colorPanel} black=${detected.blackColor}"
+        )
+        val c = detected.canvas
+        org.junit.Assert.assertNotNull("Canvas putih Roblox harus terdeteksi", c)
+        assertTrue("Canvas kiri harus di sekitar 0.25..0.38, aktual=${c?.left}", (c?.left ?: 0f) in 0.25f..0.38f)
+        assertTrue("Canvas kanan harus di sekitar 0.62..0.75, aktual=${c?.right}", (c?.right ?: 0f) in 0.62f..0.75f)
+        assertTrue("Kalibrasi awal wajib belum dikonfirmasi", !detected.confirmedByUser)
+        org.junit.Assert.assertNull("Panel warna tertutup wajib null", detected.colorPanel)
+        org.junit.Assert.assertNull("Slider ukuran tertutup wajib null", detected.sizeSlider)
+    }
+
+    @Test
+    fun `roblox speed draw preset blocks Submit, Go Back, Trash, Shop, and Toolbar once confirmed`() {
+        val rawPreset = com.example.perception.RobloxPresets.speedDrawLandscape()
+        assertTrue("Preset wajib belum dikonfirmasi", !rawPreset.confirmedByUser)
+        assertEquals(6, rawPreset.forbiddenZones.size)
+        org.junit.Assert.assertNull(rawPreset.colorPanel)
+
+        val confirmed = rawPreset.copy(confirmedByUser = true)
+        val blockedCoords = listOf(
+            com.example.domain.NormalizedPoint(0.50f, 0.06f) to "Submit",
+            com.example.domain.NormalizedPoint(0.85f, 0.14f) to "Go Back",
+            com.example.domain.NormalizedPoint(0.88f, 0.06f) to "Trash",
+            com.example.domain.NormalizedPoint(0.94f, 0.34f) to "Shop",
+            com.example.domain.NormalizedPoint(0.50f, 0.96f) to "Toolbar"
+        )
+        for ((pt, label) in blockedCoords) {
+            val v = com.example.execution.SafetyGuard.checkTap(pt, confirmed)
+            assertTrue("Koordinat $label ($pt) wajib diblokir!", v is com.example.execution.SafetyVerdict.Blocked)
+        }
+        val ok = com.example.execution.SafetyGuard.checkTap(
+            com.example.domain.NormalizedPoint(0.50f, 0.50f),
+            confirmed
+        )
+        assertTrue("Tengah canvas aman wajib diizinkan", ok is com.example.execution.SafetyVerdict.Allowed)
+    }
+
+    @Test
+    fun `MCP bridge handles initialize, tools list, safe tap_tool, draw_strokes, and NEGATIVE guards`() =
+        kotlinx.coroutines.test.runTest {
+            var currentCal = com.example.perception.RobloxPresets.speedDrawLandscape()
+            val tappedPoints = mutableListOf<String>()
+            val submittedCount = mutableListOf<Int>()
+            var failCapture = false
+
+            val fakeHost = object : com.example.mcp.McpHostBridge {
+                override fun getCalibration() = currentCal
+                override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+                override fun getActivePlan() = null
+                override fun isAccessibilityConnected() = true
+                override suspend fun captureScreenPng(cropCanvas: Boolean): Result<com.example.mcp.CapturedFrame> {
+                    return if (failCapture) {
+                        Result.failure(IllegalStateException("Rate limited"))
+                    } else {
+                        Result.success(
+                            com.example.mcp.CapturedFrame(
+                                pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47),
+                                width = 64,
+                                height = 64,
+                                cropMode = if (cropCanvas) "canvas" else "full",
+                                darknessMean = 0.08f
+                            )
+                        )
+                    }
+                }
+                override suspend fun tapNormalizedPoint(
+                    point: com.example.domain.NormalizedPoint,
+                    toolName: String
+                ): Result<String> {
+                    tappedPoints.add(toolName)
+                    return Result.success("Tapped $toolName")
+                }
+                override fun submitValidatedStrokes(
+                    strokes: List<com.example.domain.ValidatedStroke>,
+                    replacePlan: Boolean,
+                    sourceLabel: String
+                ): Result<String> {
+                    submittedCount.add(strokes.size)
+                    return Result.success("OK ${strokes.size}")
+                }
+                override fun pauseOrResume() = "paused"
+                override fun stopDrawing() = "stopped"
+            }
+
+            val engine = com.example.mcp.McpBridgeEngine(fakeHost)
+
+            // 1. initialize & tools/list
+            val initResp = org.json.JSONObject(engine.handleJsonRpc("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""")!!)
+            assertEquals("ai-brush-mcp", initResp.getJSONObject("result").getJSONObject("serverInfo").getString("name"))
+
+            val toolsResp = org.json.JSONObject(engine.handleJsonRpc("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!!)
+            val toolNames = (0 until toolsResp.getJSONObject("result").getJSONArray("tools").length()).map {
+                toolsResp.getJSONObject("result").getJSONArray("tools").getJSONObject(it).getString("name")
+            }
+            assertTrue(toolNames.containsAll(listOf("get_calibration", "capture_screen", "tap_tool", "draw_strokes", "stop_drawing")))
+
+            // 2. NEGATIVE: draw_strokes & tap_tool ditolak sebelum konfirmasi pengguna
+            val drawUnconfirmed = org.json.JSONObject(
+                engine.handleJsonRpc(
+                    """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"draw_strokes","arguments":{"strokes":[{"points":[[10,10],[30,30]],"region":"R_10_10","target_value":0.8,"direction_deg":45,"reason":"uji"}]}}}"""
+                )!!
+            )
+            assertTrue(drawUnconfirmed.getJSONObject("result").getBoolean("isError"))
+
+            // 3. Konfirmasi dengan pencil di luar forbidden zone untuk pengujian positif tap_tool
+            currentCal = currentCal.copy(
+                pencil = com.example.domain.NormalizedPoint(0.22f, 0.50f),
+                colorPanel = null,
+                confirmedByUser = true
+            )
+
+            // NEGATIVE: tombol terlarang & marker null ditolak
+            val tapSubmit = org.json.JSONObject(
+                engine.handleJsonRpc("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"tap_tool","arguments":{"tool":"submit"}}}""")!!
+            )
+            assertTrue(tapSubmit.getJSONObject("result").getBoolean("isError"))
+
+            val tapNullPanel = org.json.JSONObject(
+                engine.handleJsonRpc("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"tap_tool","arguments":{"tool":"color_panel"}}}""")!!
+            )
+            assertTrue(tapNullPanel.getJSONObject("result").getBoolean("isError"))
+
+            // POSITIVE: pencil terkalibrasi aman berhasil diketuk
+            val tapPencil = org.json.JSONObject(
+                engine.handleJsonRpc("""{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"tap_tool","arguments":{"tool":"pencil"}}}""")!!
+            )
+            assertTrue(!tapPencil.getJSONObject("result").getBoolean("isError"))
+            assertEquals(listOf("pencil"), tappedPoints)
+
+            // POSITIVE: draw_strokes lolos validator & SafetyGuard
+            val drawOk = org.json.JSONObject(
+                engine.handleJsonRpc(
+                    """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"draw_strokes","arguments":{"label":"uji","strokes":[{"points":[[10,10],[30,30]],"region":"R_10_10","target_value":0.8,"direction_deg":45,"reason":"Garis valid"}]}}}"""
+                )!!
+            )
+            assertTrue(!drawOk.getJSONObject("result").getBoolean("isError"))
+            assertEquals(listOf(1), submittedCount)
+
+            // POSITIVE + NEGATIVE: capture_screen PNG asli & jujur saat gagal
+            val capOk = org.json.JSONObject(
+                engine.handleJsonRpc("""{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"capture_screen","arguments":{"crop":"canvas"}}}""")!!
+            )
+            assertTrue(!capOk.getJSONObject("result").getBoolean("isError"))
+            assertEquals("image", capOk.getJSONObject("result").getJSONArray("content").getJSONObject(0).getString("type"))
+
+            failCapture = true
+            val capFail = org.json.JSONObject(
+                engine.handleJsonRpc("""{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"capture_screen","arguments":{}}}""")!!
+            )
+            assertTrue(capFail.getJSONObject("result").getBoolean("isError"))
+
+            // Security: loopback CORS guard
+            assertTrue(com.example.mcp.LocalMcpServer.isLoopbackOrigin("http://127.0.0.1:20129"))
+            assertTrue(com.example.mcp.LocalMcpServer.isLoopbackOrigin("http://localhost:3000"))
+            assertTrue(!com.example.mcp.LocalMcpServer.isLoopbackOrigin("https://evil.example.com"))
+        }
 }
+
 

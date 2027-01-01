@@ -54,10 +54,35 @@ class AiBrushAccessibilityService : AccessibilityService() {
     private var pillView: LinearLayout? = null
     private var pillLabel: TextView? = null
     private var pillPauseBtn: Button? = null
+    private var floatingBrush: FloatingBrushOverlay? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WindowManager::class.java)
+        windowManager?.let { wm ->
+            floatingBrush = FloatingBrushOverlay(
+                context = this,
+                windowManager = wm,
+                onDrawClick = {
+                    val ok = ExecutionBus.startCurrentPlanFromOverlay()
+                    if (!ok) {
+                        floatingBrush?.showTransientMessage("Rencana/kalibrasi belum siap")
+                    }
+                },
+                onScanClick = { scanLiveScreenAndUpdateCalibration() },
+                onToggleMcpClick = {
+                    val res = ExecutionBus.toggleMcpServer()
+                    if (res.isFailure) {
+                        floatingBrush?.showTransientMessage("MCP gagal: ${res.exceptionOrNull()?.message?.take(22)}")
+                    } else {
+                        val on = res.getOrDefault(false)
+                        floatingBrush?.showTransientMessage(if (on) "MCP ON :20129" else "MCP OFF")
+                    }
+                },
+                onStopClick = { stopExecution() },
+                onCloseClick = { ExecutionBus.setFloatingBrushVisible(false) }
+            )
+        }
         ExecutionBus.attachService(this)
     }
 
@@ -72,9 +97,167 @@ class AiBrushAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         stopExecution()
         removePill()
+        floatingBrush?.hide()
+        floatingBrush = null
         ExecutionBus.detachService()
         scope.cancel()
         super.onDestroy()
+    }
+
+    fun setFloatingBrushVisible(visible: Boolean) {
+        scope.launch {
+            if (visible) {
+                floatingBrush?.show()
+                floatingBrush?.updateMcpRunning(ExecutionBus.mcpState.value.isRunning)
+            } else {
+                floatingBrush?.hide()
+            }
+        }
+    }
+
+    fun updateFloatingBrushMcpState(running: Boolean) {
+        scope.launch {
+            floatingBrush?.updateMcpRunning(running)
+        }
+    }
+
+    fun executeBatch(strokes: List<ValidatedStroke>, calibration: CalibrationMap, label: String): Boolean {
+        val tempPlan = ExecutionPlan(
+            theme = label,
+            strokes = strokes,
+            internalScaffold = emptyList(),
+            decisionLogs = emptyList(),
+            errorBefore = 0f,
+            errorAfter = 0f,
+            isAiGenerated = true,
+            sourceLabel = label,
+            macroFormsReady = true
+        )
+        return executePlan(tempPlan, calibration)
+    }
+
+    suspend fun dispatchTapAtNormalized(point: com.example.domain.NormalizedPoint): Boolean {
+        val metrics = getRealDisplayMetrics()
+        val sx = (point.x.coerceIn(0f, 1f) * metrics.widthPixels.toFloat().coerceAtLeast(1f))
+        val sy = (point.y.coerceIn(0f, 1f) * metrics.heightPixels.toFloat().coerceAtLeast(1f))
+        return suspendCancellableCoroutine { cont ->
+            val path = Path().apply { moveTo(sx, sy) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, 65L))
+                .build()
+            val accepted = dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(true)
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                },
+                null
+            )
+            if (!accepted && cont.isActive) {
+                cont.resume(false)
+            }
+        }
+    }
+
+    private fun scanLiveScreenAndUpdateCalibration() {
+        scope.launch {
+            floatingBrush?.showTransientMessage("Mengambil layar...")
+            val bmp = takeRawScreenshotBitmap()
+            if (bmp == null) {
+                floatingBrush?.showTransientMessage("Gagal (butuh Android 11+)")
+                return@launch
+            }
+            val detected = withContext(Dispatchers.Default) {
+                try {
+                    com.example.perception.PerceptionAnalyzer.analyzeBitmap(bmp)
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            ExecutionBus.notifyCalibrationScanned(detected)
+            val canvasMsg = if (detected.canvas != null) "Canvas OK (cek & simpan!)" else "Canvas=null"
+            floatingBrush?.showTransientMessage(canvasMsg)
+        }
+    }
+
+    /**
+     * Ambil screenshot nyata layar untuk dikirim ke Vision AI melalui MCP (PNG base64).
+     */
+    suspend fun captureScreenPng(
+        cropCanvas: Boolean,
+        canvas: NormalizedRect?
+    ): Result<com.example.mcp.CapturedFrame> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return Result.failure(IllegalStateException("takeScreenshot membutuhkan Android 11 (API 30) ke atas."))
+        }
+        val fullBitmap = takeRawScreenshotBitmap()
+            ?: return Result.failure(IllegalStateException("OS gagal/membatasi laju takeScreenshot(). Coba lagi 1 detik kemudian."))
+
+        return withContext(Dispatchers.Default) {
+            try {
+                val useCrop = cropCanvas && canvas != null && canvas.width > 0.05f && canvas.height > 0.05f
+                val targetBmp = if (useCrop) {
+                    val x = (canvas.left * fullBitmap.width).toInt().coerceIn(0, fullBitmap.width - 1)
+                    val y = (canvas.top * fullBitmap.height).toInt().coerceIn(0, fullBitmap.height - 1)
+                    val w = (canvas.width * fullBitmap.width).toInt().coerceIn(1, fullBitmap.width - x)
+                    val h = (canvas.height * fullBitmap.height).toInt().coerceIn(1, fullBitmap.height - y)
+                    Bitmap.createBitmap(fullBitmap, x, y, w, h)
+                } else {
+                    fullBitmap
+                }
+
+                val maxSide = 960
+                val maxDim = maxOf(targetBmp.width, targetBmp.height)
+                val outBmp = if (maxDim > maxSide) {
+                    val ratio = maxSide.toFloat() / maxDim
+                    val nw = (targetBmp.width * ratio).toInt().coerceAtLeast(1)
+                    val nh = (targetBmp.height * ratio).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(targetBmp, nw, nh, true).also {
+                        if (targetBmp !== fullBitmap) targetBmp.recycle()
+                    }
+                } else {
+                    targetBmp
+                }
+
+                val samplePx = IntArray(outBmp.width * outBmp.height)
+                outBmp.getPixels(samplePx, 0, outBmp.width, 0, 0, outBmp.width, outBmp.height)
+                var darkSum = 0f
+                val step = (samplePx.size / 2500).coerceAtLeast(1)
+                var cnt = 0
+                var i = 0
+                while (i < samplePx.size) {
+                    val c = samplePx[i]
+                    val lum = (0.299f * ((c ushr 16) and 0xFF) + 0.587f * ((c ushr 8) and 0xFF) + 0.114f * (c and 0xFF)) / 255f
+                    darkSum += (1f - lum)
+                    cnt++
+                    i += step
+                }
+                val bos = java.io.ByteArrayOutputStream()
+                outBmp.compress(Bitmap.CompressFormat.PNG, 90, bos)
+                val w = outBmp.width
+                val h = outBmp.height
+                if (outBmp !== fullBitmap) outBmp.recycle()
+                fullBitmap.recycle()
+
+                Result.success(
+                    com.example.mcp.CapturedFrame(
+                        pngBytes = bos.toByteArray(),
+                        width = w,
+                        height = h,
+                        cropMode = if (useCrop) "canvas" else "full",
+                        darknessMean = if (cnt == 0) 0f else darkSum / cnt
+                    )
+                )
+            } catch (e: Exception) {
+                fullBitmap.recycle()
+                Result.failure(e)
+            }
+        }
     }
 
     fun executePlan(plan: ExecutionPlan, calibration: CalibrationMap): Boolean {
@@ -96,6 +279,7 @@ class AiBrushAccessibilityService : AccessibilityService() {
         executionJob?.cancel()
         paused = false
         stopped = false
+        floatingBrush?.setExpanded(false)
         showPill()
 
         executionJob = scope.launch {
@@ -219,12 +403,12 @@ class AiBrushAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Ambil screenshot layar nyata (Android 11+) lalu potong area canvas dan ukur DarknessGrid 50x50.
+     * Ambil screenshot layar nyata (Android 11+) sebagai Bitmap software ARGB_8888.
      * Mengembalikan null jika OS < 30 atau OS membatasi laju screenshot (tidak pernah menebak).
      */
-    private suspend fun captureCanvasDarknessGrid(canvas: NormalizedRect): DarknessGrid? {
+    private suspend fun takeRawScreenshotBitmap(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val fullBitmap = suspendCancellableCoroutine<Bitmap?> { cont ->
+        return suspendCancellableCoroutine { cont ->
             try {
                 takeScreenshot(
                     Display.DEFAULT_DISPLAY,
@@ -252,7 +436,15 @@ class AiBrushAccessibilityService : AccessibilityService() {
             } catch (_: Exception) {
                 if (cont.isActive) cont.resume(null)
             }
-        } ?: return null
+        }
+    }
+
+    /**
+     * Ambil screenshot layar nyata (Android 11+) lalu potong area canvas dan ukur DarknessGrid 50x50.
+     * Mengembalikan null jika OS < 30 atau OS membatasi laju screenshot (tidak pernah menebak).
+     */
+    private suspend fun captureCanvasDarknessGrid(canvas: NormalizedRect): DarknessGrid? {
+        val fullBitmap = takeRawScreenshotBitmap() ?: return null
 
         return withContext(Dispatchers.Default) {
             try {

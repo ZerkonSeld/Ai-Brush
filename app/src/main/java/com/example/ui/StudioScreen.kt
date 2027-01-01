@@ -63,6 +63,8 @@ fun StudioScreen(
     uiState: AiBrushUiState,
     executionStatus: ExecutionStatus,
     accessibilityConnected: Boolean,
+    floatingBrushEnabled: Boolean,
+    mcpState: com.example.mcp.McpServerState,
     onPromptChange: (String) -> Unit,
     onBudgetModeChange: (DrawBudgetMode) -> Unit,
     onImportReference: (Uri) -> Unit,
@@ -70,6 +72,8 @@ fun StudioScreen(
     onRunFallback: () -> Unit,
     onOpenCalibration: () -> Unit,
     onOpenSettings: () -> Unit,
+    onToggleFloatingBrush: (Boolean) -> Unit,
+    onToggleMcp: () -> Unit,
     onPauseResume: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier
@@ -245,6 +249,14 @@ fun StudioScreen(
             ) {
                 VisionStatusCard(uiState.visionStatus)
             }
+
+            // MCP Bridge & Floating Brush (penghubung ke Vision AI eksternal tanpa API key!)
+            McpAndFloatingBrushCard(
+                floatingBrushEnabled = floatingBrushEnabled,
+                mcpState = mcpState,
+                onToggleFloatingBrush = onToggleFloatingBrush,
+                onToggleMcp = onToggleMcp
+            )
 
             // Checklist siap eksekusi (Kalibrasi + Accessibility + Overlay)
             Card(
@@ -434,3 +446,109 @@ fun ActiveExecutionPill(
         }
     }
 }
+
+@Composable
+private fun McpAndFloatingBrushCard(
+    floatingBrushEnabled: Boolean,
+    mcpState: com.example.mcp.McpServerState,
+    onToggleFloatingBrush: (Boolean) -> Unit,
+    onToggleMcp: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Floating Brush & MCP (Tanpa API Key)", style = MaterialTheme.typography.titleMedium)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Floating Brush Overlay", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = if (floatingBrushEnabled) "Aktif di tepi layar (geser & ketuk)." else "Tampilkan kuas melayang di atas game.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = floatingBrushEnabled,
+                    onCheckedChange = onToggleFloatingBrush,
+                    modifier = Modifier.testTag("floating_brush_switch")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (mcpState.isRunning) "MCP Server: AKTIF (${mcpState.port})" else "MCP Server: MATI",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (mcpState.isRunning) VerifiedGreen else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (mcpState.isRunning) {
+                            "${mcpState.endpointUrl} · ${mcpState.requestCount} panggilan" +
+                                (mcpState.lastToolName?.let { " · akhir: $it" } ?: "")
+                        } else {
+                            "Hubungkan Claude/Cursor/9Router agar bisa melihat & menggambar."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onToggleMcp,
+                    modifier = Modifier.testTag("toggle_mcp_server_button")
+                ) {
+                    Text(if (mcpState.isRunning) "Stop" else "Mulai")
+                }
+            }
+
+            if (mcpState.isRunning) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "PC: adb forward tcp:${mcpState.port} tcp:${mcpState.port}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val clip = android.content.ClipData.newPlainText("MCP URL", mcpState.endpointUrl)
+                            clipboard?.setPrimaryClip(clip)
+                        },
+                        modifier = Modifier.testTag("copy_mcp_url_button")
+                    ) {
+                        Text("Salin URL")
+                    }
+                }
+            }
+            if (!mcpState.lastError.isNullOrBlank()) {
+                Text(
+                    text = "Error MCP: ${mcpState.lastError}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
