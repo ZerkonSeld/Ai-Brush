@@ -8,6 +8,7 @@ import com.example.domain.ValidatedStroke
 import com.example.mcp.CapturedFrame
 import com.example.mcp.LocalMcpServer
 import com.example.mcp.McpBridgeEngine
+import com.example.mcp.McpFunnelConfig
 import com.example.mcp.McpHostBridge
 import com.example.mcp.McpServerState
 import kotlinx.coroutines.CoroutineScope
@@ -43,11 +44,17 @@ object ExecutionBus {
     private val _mcpState = MutableStateFlow(McpServerState())
     val mcpState: StateFlow<McpServerState> = _mcpState.asStateFlow()
 
+    private val _funnelConfig = MutableStateFlow(McpFunnelConfig())
+    val funnelConfig: StateFlow<McpFunnelConfig> = _funnelConfig.asStateFlow()
+
     @Volatile
     private var activeService: AiBrushAccessibilityService? = null
 
     @Volatile
     private var mcpServer: LocalMcpServer? = null
+
+    @Volatile
+    private var mcpStateJob: kotlinx.coroutines.Job? = null
 
     @Volatile
     var onPlanFromMcp: ((ExecutionPlan) -> Unit)? = null
@@ -180,6 +187,15 @@ object ExecutionBus {
         return true
     }
 
+    fun syncFunnelConfig(config: McpFunnelConfig) {
+        _funnelConfig.value = config
+        _mcpState.value = _mcpState.value.copy(
+            requireToken = config.enabled || config.authToken.isNotBlank(),
+            funnelEnabled = config.enabled,
+            funnelEndpointUrl = if (config.enabled) config.publicEndpointUrl else null
+        )
+    }
+
     fun toggleMcpServer(port: Int = McpServerState.DEFAULT_PORT): Result<Boolean> {
         val cur = mcpServer
         return if (cur != null && cur.state.value.isRunning) {
@@ -195,10 +211,18 @@ object ExecutionBus {
         if (existing != null && existing.state.value.isRunning) {
             return Result.success(Unit)
         }
+        val funnel = _funnelConfig.value
         val engine = McpBridgeEngine(hostBridge)
-        val server = LocalMcpServer(engine, port = port)
+        val server = LocalMcpServer(
+            engine = engine,
+            port = port,
+            authToken = if (funnel.enabled) funnel.authToken else "",
+            requireToken = funnel.enabled,
+            funnelOrigin = if (funnel.enabled) funnel.normalizedOrigin else null
+        )
         mcpServer = server
-        busScope.launch {
+        mcpStateJob?.cancel()
+        mcpStateJob = busScope.launch {
             server.state.collect { st ->
                 _mcpState.value = st
                 activeService?.updateFloatingBrushMcpState(st.isRunning)
@@ -207,7 +231,16 @@ object ExecutionBus {
         return server.start()
     }
 
+    fun restartMcpServerIfRunning(port: Int = McpServerState.DEFAULT_PORT): Result<Boolean> {
+        val running = mcpServer?.state?.value?.isRunning == true
+        if (!running) return Result.success(false)
+        stopMcpServer()
+        return startMcpServer(port).map { true }
+    }
+
     fun stopMcpServer() {
+        mcpStateJob?.cancel()
+        mcpStateJob = null
         mcpServer?.stop()
         _mcpState.value = _mcpState.value.copy(isRunning = false)
         activeService?.updateFloatingBrushMcpState(false)

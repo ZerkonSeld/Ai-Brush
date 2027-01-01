@@ -61,7 +61,9 @@ data class AiBrushUiState(
     val targetPreviewBitmap: Bitmap? = null,
     val importedField: HighResField? = null,
     val feedbackMessage: String? = null,
-    val shouldAutoMinimize: Boolean = false
+    val shouldAutoMinimize: Boolean = false,
+    val pendingFunnelUrl: String? = null,
+    val funnelVerifyState: com.example.mcp.McpFunnelVerifyState = com.example.mcp.McpFunnelVerifyState.Idle
 )
 
 class AiBrushViewModel(application: Application) : AndroidViewModel(application) {
@@ -81,9 +83,11 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
     val accessibilityConnected = ExecutionBus.serviceConnected
     val floatingBrushEnabled = ExecutionBus.floatingBrushEnabled
     val mcpState = ExecutionBus.mcpState
+    val funnelConfig = ExecutionBus.funnelConfig
 
     init {
         ExecutionBus.syncCalibration(_uiState.value.calibration)
+        ExecutionBus.syncFunnelConfig(prefs.loadMcpFunnelConfig())
         ExecutionBus.onPlanFromMcp = { plan ->
             renderPlanToBitmapAsync(plan, includeScaffold = false)
             _uiState.update {
@@ -301,6 +305,143 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun toggleFunnelMode(enabled: Boolean) {
+        val current = ExecutionBus.funnelConfig.value
+        val nextToken = if (enabled && !current.isTokenStrong) {
+            com.example.mcp.McpFunnelConfig.generateToken()
+        } else {
+            current.authToken
+        }
+        val updated = current.copy(enabled = enabled, authToken = nextToken)
+        prefs.saveMcpFunnelConfig(updated)
+        ExecutionBus.syncFunnelConfig(updated)
+        val restarted = ExecutionBus.restartMcpServerIfRunning()
+        val msg = when {
+            restarted.isFailure -> "Gagal restart MCP: ${restarted.exceptionOrNull()?.message}"
+            enabled -> "Mode Tailscale Funnel AKTIF — Bearer token wajib & otomatis dibuat."
+            else -> "Mode Tailscale Funnel DIMATIKAN (hanya loopback lokal 127.0.0.1)."
+        }
+        _uiState.update {
+            it.copy(
+                feedbackMessage = msg,
+                funnelVerifyState = com.example.mcp.McpFunnelVerifyState.Idle
+            )
+        }
+    }
+
+    fun updateFunnelUrl(url: String) {
+        val updated = ExecutionBus.funnelConfig.value.copy(publicBaseUrl = url)
+        prefs.saveMcpFunnelConfig(updated)
+        ExecutionBus.syncFunnelConfig(updated)
+        val restarted = ExecutionBus.restartMcpServerIfRunning()
+        _uiState.update {
+            it.copy(
+                funnelVerifyState = com.example.mcp.McpFunnelVerifyState.Idle,
+                feedbackMessage = if (restarted.isFailure) {
+                    "URL disimpan, tetapi restart MCP gagal: ${restarted.exceptionOrNull()?.message}"
+                } else {
+                    it.feedbackMessage
+                }
+            )
+        }
+    }
+
+    fun handleFunnelDeepLink(rawUri: String?) {
+        val validatedOrigin = com.example.mcp.McpFunnelVerifier.extractValidatedFunnelOriginFromDeepLink(rawUri)
+        if (validatedOrigin == null) {
+            _uiState.update {
+                it.copy(
+                    activeTab = StudioTab.STUDIO,
+                    feedbackMessage = "Tautan Funnel ditolak: hanya menerima HTTPS domain *.ts.net yang valid."
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeTab = StudioTab.STUDIO,
+                pendingFunnelUrl = validatedOrigin,
+                feedbackMessage = "URL Tailscale Funnel diterima. Ketuk Terapkan untuk mengaktifkan."
+            )
+        }
+    }
+
+    fun acceptPendingFunnelUrl() {
+        val origin = _uiState.value.pendingFunnelUrl ?: return
+        val current = ExecutionBus.funnelConfig.value
+        val nextToken = if (current.isTokenStrong) {
+            current.authToken
+        } else {
+            com.example.mcp.McpFunnelConfig.generateToken()
+        }
+        val updated = current.copy(
+            enabled = true,
+            publicBaseUrl = origin,
+            authToken = nextToken
+        )
+        prefs.saveMcpFunnelConfig(updated)
+        ExecutionBus.syncFunnelConfig(updated)
+        val restarted = ExecutionBus.restartMcpServerIfRunning()
+        _uiState.update {
+            it.copy(
+                pendingFunnelUrl = null,
+                funnelVerifyState = com.example.mcp.McpFunnelVerifyState.Idle,
+                feedbackMessage = if (restarted.isFailure) {
+                    "URL diterapkan, tetapi restart MCP gagal: ${restarted.exceptionOrNull()?.message}"
+                } else {
+                    "URL Funnel diterapkan ($origin). Pastikan MCP Server AKTIF lalu ketuk Cek Funnel & Tools."
+                }
+            )
+        }
+    }
+
+    fun dismissPendingFunnelUrl() {
+        _uiState.update {
+            it.copy(
+                pendingFunnelUrl = null,
+                feedbackMessage = "Tautan Funnel diabaikan."
+            )
+        }
+    }
+
+    fun verifyFunnelConnection() {
+        val cfg = ExecutionBus.funnelConfig.value
+        _uiState.update { it.copy(funnelVerifyState = com.example.mcp.McpFunnelVerifyState.Checking) }
+        viewModelScope.launch {
+            val result = com.example.mcp.McpFunnelVerifier.verify(cfg)
+            _uiState.update {
+                it.copy(
+                    funnelVerifyState = result,
+                    feedbackMessage = when (result) {
+                        is com.example.mcp.McpFunnelVerifyState.Verified ->
+                            "Funnel terhubung! ${result.toolNames.size} tool MCP siap dipakai."
+                        is com.example.mcp.McpFunnelVerifyState.Failed -> result.reason
+                        else -> it.feedbackMessage
+                    }
+                )
+            }
+        }
+    }
+
+    fun rotateMcpToken() {
+        val newToken = com.example.mcp.McpFunnelConfig.generateToken()
+        val updated = ExecutionBus.funnelConfig.value.copy(authToken = newToken)
+        prefs.saveMcpFunnelConfig(updated)
+        ExecutionBus.syncFunnelConfig(updated)
+        val restarted = ExecutionBus.restartMcpServerIfRunning()
+        val msg = if (restarted.isFailure) {
+            "Token baru gagal diterapkan: ${restarted.exceptionOrNull()?.message}"
+        } else {
+            "Token Bearer MCP diganti. Perbarui config di klien AI luar."
+        }
+        _uiState.update {
+            it.copy(
+                feedbackMessage = msg,
+                funnelVerifyState = com.example.mcp.McpFunnelVerifyState.Idle
+            )
+        }
+    }
+
     fun toggleMcpServer() {
         val res = ExecutionBus.toggleMcpServer()
         if (res.isFailure) {
@@ -309,12 +450,13 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
             }
         } else {
             val running = res.getOrDefault(false)
+            val funnel = ExecutionBus.funnelConfig.value
             _uiState.update {
                 it.copy(
-                    feedbackMessage = if (running) {
-                        "MCP Bridge aktif di http://127.0.0.1:20129/mcp (tanpa API key di aplikasi)."
-                    } else {
-                        "MCP Bridge dihentikan."
+                    feedbackMessage = when {
+                        !running -> "MCP Bridge dihentikan."
+                        funnel.enabled -> "MCP Bridge aktif (mode Tailscale Funnel, Bearer token wajib)."
+                        else -> "MCP Bridge aktif di http://127.0.0.1:20129/mcp (lokal)."
                     }
                 )
             }

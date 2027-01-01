@@ -17,19 +17,29 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.ArrayDeque
 
 /**
  * Server HTTP/1.1 lokal untuk MCP (Model Context Protocol).
  * Keamanan ketat:
  * - WAJIB bind hanya ke loopback 127.0.0.1 (tidak pernah 0.0.0.0 / remote!).
+ * - Untuk eksposur lewat Tailscale Funnel, WAJIB token Bearer kuat (perbandingan constant-time),
+ *   CORS terbatas ke loopback / origin exact HTTPS *.ts.net yang diset pengguna, dan rate limiting.
  * - Membatasi ukuran body maksimum 2 MB dan timeout baca 15 detik.
- * - Mendukung opsional Bearer token lokal bila diset.
  */
 class LocalMcpServer(
     private val engine: McpBridgeEngine,
     private val port: Int = McpServerState.DEFAULT_PORT,
-    private val authToken: String = ""
+    private val authToken: String = "",
+    private val requireToken: Boolean = false,
+    private val funnelOrigin: String? = null
 ) {
+    private val normalizedFunnelOrigin = funnelOrigin?.let { McpFunnelConfig.normalizeTailscaleOrigin(it) }
+    private val enforceAuth = requireToken || authToken.isNotBlank()
+    private val expectedTokenBytes = authToken.trim().toByteArray(StandardCharsets.UTF_8)
+    private val rateTimestamps = ArrayDeque<Long>()
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -39,7 +49,9 @@ class LocalMcpServer(
             isRunning = false,
             host = McpServerState.DEFAULT_HOST,
             port = port,
-            requireToken = authToken.isNotBlank()
+            requireToken = enforceAuth,
+            funnelEnabled = normalizedFunnelOrigin != null || requireToken,
+            funnelEndpointUrl = normalizedFunnelOrigin?.let { "$it/mcp" }
         )
     )
     val state: StateFlow<McpServerState> = _state.asStateFlow()
@@ -47,6 +59,11 @@ class LocalMcpServer(
     @Synchronized
     fun start(): Result<Unit> {
         if (_state.value.isRunning) return Result.success(Unit)
+        if (requireToken && expectedTokenBytes.size < McpFunnelConfig.MIN_TOKEN_LENGTH) {
+            val msg = "Mode Tailscale Funnel wajib menggunakan Bearer token minimal ${McpFunnelConfig.MIN_TOKEN_LENGTH} karakter."
+            _state.update { it.copy(isRunning = false, lastError = msg) }
+            return Result.failure(IllegalArgumentException(msg))
+        }
         return try {
             val loopback = InetAddress.getByName(McpServerState.DEFAULT_HOST)
             require(loopback.isLoopbackAddress) { "MCP server hanya boleh bind ke loopback 127.0.0.1" }
@@ -112,12 +129,20 @@ class LocalMcpServer(
                 }
             }
 
-            // CORS hanya untuk origin loopback / kosong
+            // CORS hanya untuk origin loopback atau origin HTTPS *.ts.net yang diset pengguna
             val origin = headers["origin"]
-            val allowedOrigin = if (origin != null && isLoopbackOrigin(origin)) origin else null
+            val allowedOrigin = if (origin != null && isAllowedOrigin(origin, normalizedFunnelOrigin)) {
+                origin
+            } else {
+                null
+            }
 
             if (method == "OPTIONS") {
-                writeHttp(output, 204, "No Content", "text/plain", "", allowedOrigin)
+                if (origin != null && allowedOrigin == null) {
+                    writeHttp(output, 403, "Forbidden", "application/json", """{"error":"Origin tidak diizinkan"}""")
+                } else {
+                    writeHttp(output, 204, "No Content", "text/plain", "", allowedOrigin)
+                }
                 return
             }
 
@@ -125,20 +150,42 @@ class LocalMcpServer(
                 val body = JSONObject()
                     .put("status", "ok")
                     .put("service", "ai-brush-mcp")
-                    .put("endpoint", _state.value.endpointUrl)
+                    .put("authRequired", enforceAuth)
                     .put("requests", _state.value.requestCount)
                     .toString()
                 writeHttp(output, 200, "OK", "application/json", body, allowedOrigin)
                 return
             }
 
-            if (authToken.isNotBlank()) {
-                val bearer = headers["authorization"]?.removePrefix("Bearer ")?.trim()
+            if (!checkRateLimit()) {
+                writeHttp(
+                    output,
+                    429,
+                    "Too Many Requests",
+                    "application/json",
+                    """{"error":"Terlalu banyak permintaan MCP. Coba lagi sebentar."}""",
+                    allowedOrigin
+                )
+                return
+            }
+
+            if (enforceAuth) {
+                val bearer = headers["authorization"]
+                    ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
+                    ?.substring(7)
+                    ?.trim()
                 val custom = headers["x-mcp-token"]?.trim()
-                if (bearer != authToken && custom != authToken) {
+                val tokenValid = (bearer != null && constantTimeEquals(bearer, expectedTokenBytes)) ||
+                    (custom != null && constantTimeEquals(custom, expectedTokenBytes))
+                if (!tokenValid) {
                     writeHttp(output, 401, "Unauthorized", "application/json", """{"error":"Token MCP tidak valid"}""", allowedOrigin)
                     return
                 }
+            }
+
+            if (origin != null && allowedOrigin == null && path != "/health") {
+                writeHttp(output, 403, "Forbidden", "application/json", """{"error":"Origin tidak diizinkan"}""")
+                return
             }
 
             if (method != "POST" || (path != "/mcp" && path != "/")) {
@@ -146,9 +193,13 @@ class LocalMcpServer(
                 return
             }
 
-            val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-            if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
-                writeHttp(output, 413, "Payload Too Large", "application/json", """{"error":"Body terlalu besar"}""", allowedOrigin)
+            val contentLength = headers["content-length"]?.toIntOrNull()
+            if (contentLength == null || contentLength < 0) {
+                writeHttp(output, 411, "Length Required", "application/json", """{"error":"Header Content-Length wajib ada"}""", allowedOrigin)
+                return
+            }
+            if (contentLength > MAX_BODY_BYTES) {
+                writeHttp(output, 413, "Payload Too Large", "application/json", """{"error":"Body terlalu besar (maks 2 MB)"}""", allowedOrigin)
                 return
             }
 
@@ -218,16 +269,43 @@ class LocalMcpServer(
         out.flush()
     }
 
+    @Synchronized
+    private fun checkRateLimit(nowMs: Long = System.currentTimeMillis()): Boolean {
+        while (rateTimestamps.isNotEmpty() && nowMs - rateTimestamps.first() > RATE_WINDOW_MS) {
+            rateTimestamps.removeFirst()
+        }
+        if (rateTimestamps.size >= MAX_REQUESTS_PER_WINDOW) {
+            return false
+        }
+        rateTimestamps.addLast(nowMs)
+        return true
+    }
+
     companion object {
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+        private const val RATE_WINDOW_MS = 10_000L
+        private const val MAX_REQUESTS_PER_WINDOW = 60
+
+        fun constantTimeEquals(provided: String, expectedBytes: ByteArray): Boolean {
+            if (expectedBytes.isEmpty()) return false
+            val providedBytes = provided.toByteArray(StandardCharsets.UTF_8)
+            return MessageDigest.isEqual(providedBytes, expectedBytes)
+        }
 
         fun isLoopbackOrigin(origin: String): Boolean {
-            val lower = origin.trim().lowercase()
-            return lower.startsWith("http://127.0.0.1") ||
-                lower.startsWith("http://localhost") ||
-                lower.startsWith("https://127.0.0.1") ||
-                lower.startsWith("https://localhost")
+            val lower = origin.trim().lowercase().trimEnd('/')
+            return lower == "http://127.0.0.1" ||
+                lower == "http://localhost" ||
+                lower == "https://127.0.0.1" ||
+                lower == "https://localhost" ||
+                lower.matches(Regex("^https?://(127\\.0\\.0\\.1|localhost):\\d{1,5}$"))
+        }
+
+        fun isAllowedOrigin(origin: String, allowedFunnelOrigin: String?): Boolean {
+            if (isLoopbackOrigin(origin)) return true
+            val normalizedAllowed = allowedFunnelOrigin?.trim()?.lowercase()?.trimEnd('/') ?: return false
+            return origin.trim().lowercase().trimEnd('/') == normalizedAllowed
         }
     }
 }

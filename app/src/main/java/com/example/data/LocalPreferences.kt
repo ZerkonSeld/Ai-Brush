@@ -5,6 +5,7 @@ import com.example.domain.CalibrationMap
 import com.example.domain.NormalizedPoint
 import com.example.domain.NormalizedRect
 import com.example.domain.ProviderConfig
+import com.example.mcp.McpFunnelConfig
 
 /**
  * Penyimpanan lokal sederhana untuk 3 setting provider & kalibrasi (termasuk zona terlarang)
@@ -26,6 +27,20 @@ class LocalPreferences(context: Context) {
             .putString(KEY_BASE_URL, config.baseUrl.trim())
             .putString(KEY_API_KEY, config.apiKey.trim())
             .putString(KEY_MODEL, config.model.trim())
+            .apply()
+    }
+
+    fun loadMcpFunnelConfig(): McpFunnelConfig = McpFunnelConfig(
+        enabled = prefs.getBoolean(KEY_MCP_FUNNEL_ENABLED, false),
+        publicBaseUrl = prefs.getString(KEY_MCP_FUNNEL_URL, "") ?: "",
+        authToken = prefs.getString(KEY_MCP_AUTH_TOKEN, "") ?: ""
+    )
+
+    fun saveMcpFunnelConfig(config: McpFunnelConfig) {
+        prefs.edit()
+            .putBoolean(KEY_MCP_FUNNEL_ENABLED, config.enabled)
+            .putString(KEY_MCP_FUNNEL_URL, config.publicBaseUrl.trim())
+            .putString(KEY_MCP_AUTH_TOKEN, config.authToken.trim())
             .apply()
     }
 
@@ -126,5 +141,8 @@ class LocalPreferences(context: Context) {
         private const val KEY_BLACK_COLOR = "cal_black_color"
         private const val KEY_SIZE_SLIDER = "cal_size_slider"
         private const val KEY_FORBIDDEN_ZONES = "cal_forbidden_zones"
+        private const val KEY_MCP_FUNNEL_ENABLED = "mcp_funnel_enabled"
+        private const val KEY_MCP_FUNNEL_URL = "mcp_funnel_url"
+        private const val KEY_MCP_AUTH_TOKEN = "mcp_auth_token"
     }
 }

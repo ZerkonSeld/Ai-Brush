@@ -362,7 +362,209 @@ class ExampleRobolectricTest {
             assertTrue(com.example.mcp.LocalMcpServer.isLoopbackOrigin("http://127.0.0.1:20129"))
             assertTrue(com.example.mcp.LocalMcpServer.isLoopbackOrigin("http://localhost:3000"))
             assertTrue(!com.example.mcp.LocalMcpServer.isLoopbackOrigin("https://evil.example.com"))
+            assertTrue(!com.example.mcp.LocalMcpServer.isLoopbackOrigin("http://localhost.evil.com"))
+        }
+
+    @Test
+    fun `Tailscale Funnel config validates HTTPS ts-net URLs, token strength, and safe Origin rules`() {
+        // POSITIVE: domain *.ts.net HTTPS valid (dengan/tanpa trailing slash atau /mcp)
+        assertEquals(
+            "https://pc-ku.tail1234.ts.net",
+            com.example.mcp.McpFunnelConfig.normalizeTailscaleOrigin("https://pc-ku.tail1234.ts.net")
+        )
+        assertEquals(
+            "https://pc-ku.tail1234.ts.net",
+            com.example.mcp.McpFunnelConfig.normalizeTailscaleOrigin("https://pc-ku.tail1234.ts.net/mcp")
+        )
+        assertEquals(
+            "https://pc-ku.tail1234.ts.net:8443",
+            com.example.mcp.McpFunnelConfig.normalizeTailscaleOrigin("https://pc-ku.tail1234.ts.net:8443/")
+        )
+
+        // NEGATIVE: skema tidak aman, domain non-ts.net, query/userinfo/path aneh wajib ditolak
+        val badUrls = listOf(
+            "http://pc-ku.tail1234.ts.net",
+            "https://evil.example.com",
+            "https://ts.net",
+            "https://user:pass@pc-ku.tail1234.ts.net",
+            "https://pc-ku.tail1234.ts.net?x=1",
+            "https://pc-ku.tail1234.ts.net/admin",
+            "https://pc-ku.tail1234.ts.net:9999",
+            "javascript:alert(1)"
+        )
+        for (bad in badUrls) {
+            org.junit.Assert.assertNull("URL tidak aman harus ditolak: $bad", com.example.mcp.McpFunnelConfig.normalizeTailscaleOrigin(bad))
+        }
+
+        // Token acak kuat & JSON config valid
+        val token = com.example.mcp.McpFunnelConfig.generateToken()
+        assertEquals(48, token.length)
+        val cfg = com.example.mcp.McpFunnelConfig(
+            enabled = true,
+            publicBaseUrl = "https://pc-ku.tail1234.ts.net",
+            authToken = token
+        )
+        assertTrue(cfg.isReadyForExternal)
+        val parsed = org.json.JSONObject(cfg.buildClientConfigJson()!!)
+        val serverObj = parsed.getJSONObject("mcpServers").getJSONObject("ai-brush")
+        assertEquals("https://pc-ku.tail1234.ts.net/mcp", serverObj.getString("url"))
+        assertEquals("Bearer $token", serverObj.getJSONObject("headers").getString("Authorization"))
+
+        // Origin check hanya mengizinkan loopback atau origin Funnel exact
+        assertTrue(com.example.mcp.LocalMcpServer.isAllowedOrigin("https://pc-ku.tail1234.ts.net", cfg.normalizedOrigin))
+        assertTrue(!com.example.mcp.LocalMcpServer.isAllowedOrigin("https://other.tail1234.ts.net", cfg.normalizedOrigin))
+        assertTrue(!com.example.mcp.LocalMcpServer.isAllowedOrigin("https://evil.example.com", cfg.normalizedOrigin))
+    }
+
+    @Test
+    fun `LocalMcpServer enforces Bearer token, rejects weak Funnel token, and blocks bad Origin over HTTP`() {
+        val dummyHost = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = com.example.domain.CalibrationMap()
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = false
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("off"))
+            override suspend fun tapNormalizedPoint(point: com.example.domain.NormalizedPoint, toolName: String) =
+                Result.failure<String>(IllegalStateException("off"))
+            override fun submitValidatedStrokes(
+                strokes: List<com.example.domain.ValidatedStroke>,
+                replacePlan: Boolean,
+                sourceLabel: String
+            ) = Result.failure<String>(IllegalStateException("off"))
+            override fun pauseOrResume() = "idle"
+            override fun stopDrawing() = "stopped"
+        }
+        val engine = com.example.mcp.McpBridgeEngine(dummyHost)
+
+        // NEGATIVE: Mode Funnel menolak start jika token kosong/lemah
+        val insecureServer = com.example.mcp.LocalMcpServer(
+            engine = engine,
+            port = 21129,
+            authToken = "pendek",
+            requireToken = true,
+            funnelOrigin = "https://pc-ku.tail1234.ts.net"
+        )
+        assertTrue(insecureServer.start().isFailure)
+
+        // POSITIVE: Server Funnel dengan token kuat berjalan hanya di 127.0.0.1 & memverifikasi Bearer token
+        val token = com.example.mcp.McpFunnelConfig.generateToken()
+        val port = 21130
+        val server = com.example.mcp.LocalMcpServer(
+            engine = engine,
+            port = port,
+            authToken = token,
+            requireToken = true,
+            funnelOrigin = "https://pc-ku.tail1234.ts.net"
+        )
+        assertTrue(server.start().isSuccess)
+        try {
+            val payload = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""
+
+            fun sendRaw(method: String, path: String, extraHeaders: List<String>, body: String): String {
+                java.net.Socket("127.0.0.1", port).use { sock ->
+                    sock.soTimeout = 3000
+                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    val req = buildString {
+                        append("$method $path HTTP/1.1\r\n")
+                        append("Host: 127.0.0.1:$port\r\n")
+                        extraHeaders.forEach { append("$it\r\n") }
+                        if (body.isNotEmpty()) append("Content-Length: ${bytes.size}\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    val out = sock.getOutputStream()
+                    out.write(req.toByteArray(Charsets.US_ASCII))
+                    if (bytes.isNotEmpty()) out.write(bytes)
+                    out.flush()
+                    return sock.getInputStream().bufferedReader().readText()
+                }
+            }
+
+            // GET /health terbuka tanpa membocorkan token
+            val health = sendRaw("GET", "/health", emptyList(), "")
+            assertTrue("Health harus 200 OK, dapat: $health", health.startsWith("HTTP/1.1 200"))
+            assertTrue(health.contains("\"authRequired\":true"))
+            assertTrue(!health.contains(token))
+
+            // POST tanpa token -> 401
+            val unauth = sendRaw("POST", "/mcp", listOf("Content-Type: application/json"), payload)
+            assertTrue("Tanpa token harus 401, dapat: $unauth", unauth.startsWith("HTTP/1.1 401"))
+
+            // POST token salah -> 401
+            val wrongTok = sendRaw("POST", "/mcp", listOf("Authorization: Bearer salah_token_banget"), payload)
+            assertTrue("Token salah harus 401, dapat: $wrongTok", wrongTok.startsWith("HTTP/1.1 401"))
+
+            // POST origin asing -> 403
+            val badOrigin = sendRaw(
+                "POST",
+                "/mcp",
+                listOf("Authorization: Bearer $token", "Origin: https://evil.example.com"),
+                payload
+            )
+            assertTrue("Origin asing harus 403, dapat: $badOrigin", badOrigin.startsWith("HTTP/1.1 403"))
+
+            // POST token valid + origin Funnel valid -> 200 OK
+            val ok = sendRaw(
+                "POST",
+                "/mcp",
+                listOf("Authorization: Bearer $token", "Origin: https://pc-ku.tail1234.ts.net"),
+                payload
+            )
+            assertTrue("Token & origin valid harus 200, dapat: $ok", ok.startsWith("HTTP/1.1 200"))
+            assertTrue(ok.contains("Access-Control-Allow-Origin: https://pc-ku.tail1234.ts.net"))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `McpFunnelVerifier validates deep links safely, ignores external tokens, and parses live tool list`() =
+        kotlinx.coroutines.test.runTest {
+            // Deep link valid: menerima origin HTTPS *.ts.net & mengabaikan token eksternal
+            assertEquals(
+                "https://pc-ku.tail5678.ts.net",
+                com.example.mcp.McpFunnelVerifier.extractValidatedFunnelOriginFromDeepLink(
+                    "aibrush://funnel?url=https%3A%2F%2Fpc-ku.tail5678.ts.net%2Fmcp&token=evil_injected_token"
+                )
+            )
+
+            // Deep link tidak aman wajib ditolak
+            val badDeepLinks = listOf(
+                "aibrush://funnel?url=http://pc-ku.tail5678.ts.net",
+                "aibrush://funnel?url=https://evil.example.com",
+                "https://pc-ku.tail5678.ts.net",
+                "aibrush://other?url=https://pc-ku.tail5678.ts.net"
+            )
+            for (bad in badDeepLinks) {
+                org.junit.Assert.assertNull(
+                    "Deep link tidak aman wajib ditolak: $bad",
+                    com.example.mcp.McpFunnelVerifier.extractValidatedFunnelOriginFromDeepLink(bad)
+                )
+            }
+
+            // Parser /health & tools/list
+            assertEquals(
+                true,
+                com.example.mcp.McpFunnelVerifier.parseHealthResponse(
+                    """{"status":"ok","service":"ai-brush-mcp","authRequired":true,"requests":3}"""
+                )
+            )
+            org.junit.Assert.assertNull(
+                com.example.mcp.McpFunnelVerifier.parseHealthResponse("""{"status":"ok","service":"other-service"}""")
+            )
+            val tools = com.example.mcp.McpFunnelVerifier.parseToolsListResponse(
+                """{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"capture_screen"},{"name":"tap_tool"},{"name":"draw_strokes"}]}}"""
+            )
+            assertEquals(listOf("capture_screen", "tap_tool", "draw_strokes"), tools)
+
+            // verify() menolak host non-ts.net sebelum membuka koneksi jaringan
+            val rejected = com.example.mcp.McpFunnelVerifier.verify(
+                com.example.mcp.McpFunnelConfig(
+                    enabled = true,
+                    publicBaseUrl = "https://127.0.0.1:20129",
+                    authToken = com.example.mcp.McpFunnelConfig.generateToken()
+                )
+            )
+            assertTrue(rejected is com.example.mcp.McpFunnelVerifyState.Failed)
         }
 }
-
-

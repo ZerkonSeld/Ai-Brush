@@ -6,6 +6,95 @@ import com.example.domain.ExecutionStatus
 import com.example.domain.ValidatedStroke
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
+import java.security.SecureRandom
+
+/** Konfigurasi & validasi mode eksternal Tailscale Funnel untuk server MCP lokal. */
+data class McpFunnelConfig(
+    val enabled: Boolean = false,
+    val publicBaseUrl: String = "",
+    val authToken: String = ""
+) {
+    /** URL origin HTTPS tervalidasi (mis. https://pc-ku.tail1234.ts.net) atau null jika tidak valid/kosong. */
+    val normalizedOrigin: String? get() = normalizeTailscaleOrigin(publicBaseUrl)
+
+    /** Endpoint MCP publik lengkap (https://<host>.ts.net/mcp) atau null bila URL belum valid. */
+    val publicEndpointUrl: String? get() = normalizedOrigin?.let { "$it/mcp" }
+
+    val isTokenStrong: Boolean get() = authToken.trim().length >= MIN_TOKEN_LENGTH
+
+    val isReadyForExternal: Boolean
+        get() = enabled && isTokenStrong && normalizedOrigin != null
+
+    /** Perintah siap salin untuk meneruskan port HP ke Tailscale Funnel di PC/node Linux/macOS. */
+    fun buildFunnelCommands(port: Int = McpServerState.DEFAULT_PORT): String =
+        "adb forward tcp:$port tcp:$port && tailscale funnel --bg $port"
+
+    fun buildDisableCommand(): String = "tailscale funnel --bg off"
+
+    /** JSON konfigurasi siap tempel untuk klien MCP eksternal (menggunakan escaping JSONObject). */
+    fun buildClientConfigJson(): String? {
+        val url = publicEndpointUrl ?: return null
+        val token = authToken.trim()
+        if (token.length < MIN_TOKEN_LENGTH) return null
+        val headers = JSONObject().put("Authorization", "Bearer $token")
+        val server = JSONObject()
+            .put("url", url)
+            .put("headers", headers)
+        return JSONObject()
+            .put("mcpServers", JSONObject().put("ai-brush", server))
+            .toString(2)
+    }
+
+    companion object {
+        const val MIN_TOKEN_LENGTH = 24
+        private const val HEX_CHARS = "0123456789abcdef"
+        private val secureRandom = SecureRandom()
+
+        /** Token acak kriptografis 192-bit (48 karakter hex, aman di API 24+ & JVM). */
+        fun generateToken(): String {
+            val bytes = ByteArray(24)
+            secureRandom.nextBytes(bytes)
+            val sb = StringBuilder(bytes.size * 2)
+            for (b in bytes) {
+                val v = b.toInt() and 0xFF
+                sb.append(HEX_CHARS[v ushr 4])
+                sb.append(HEX_CHARS[v and 0x0F])
+            }
+            return sb.toString()
+        }
+
+        /**
+         * Hanya mengizinkan origin HTTPS murni menuju domain *.ts.net (Tailscale MagicDNS/Funnel)
+         * tanpa userinfo, query, atau fragment.
+         */
+        fun normalizeTailscaleOrigin(raw: String): String? {
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return null
+            val candidate = trimmed.removeSuffix("/mcp")
+            val uri = try {
+                URI(candidate)
+            } catch (_: Exception) {
+                return null
+            }
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "https") return null
+            if (uri.userInfo != null || uri.query != null || uri.fragment != null) return null
+            val host = uri.host?.lowercase() ?: return null
+            if (!host.endsWith(".ts.net") || host.length <= ".ts.net".length) return null
+            if (!host.matches(Regex("^[a-z0-9.-]+$")) || host.contains("..")) return null
+            val path = uri.path.orEmpty()
+            if (path.isNotEmpty() && path != "/") return null
+            val portPart = if (uri.port != -1 && uri.port != 443) {
+                if (uri.port !in listOf(443, 8443, 10000)) return null
+                ":${uri.port}"
+            } else {
+                ""
+            }
+            return "https://$host$portPart"
+        }
+    }
+}
 
 /** Status jujur server MCP lokal (loopback 127.0.0.1 saja). */
 data class McpServerState(
@@ -15,7 +104,9 @@ data class McpServerState(
     val requestCount: Int = 0,
     val lastToolName: String? = null,
     val lastError: String? = null,
-    val requireToken: Boolean = false
+    val requireToken: Boolean = false,
+    val funnelEnabled: Boolean = false,
+    val funnelEndpointUrl: String? = null
 ) {
     val endpointUrl: String get() = "http://$host:$port/mcp"
     val healthUrl: String get() = "http://$host:$port/health"

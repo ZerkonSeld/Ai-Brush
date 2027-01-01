@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleIntentIfFunnel(intent)
         setContent {
             AiBrushTheme {
                 AiBrushApp(
@@ -61,6 +63,22 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntentIfFunnel(intent)
+    }
+
+    private fun handleIntentIfFunnel(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val data = intent.data ?: return
+        if (data.scheme.equals("aibrush", ignoreCase = true) &&
+            data.host.equals("funnel", ignoreCase = true)
+        ) {
+            viewModel.handleFunnelDeepLink(data.toString())
         }
     }
 }
@@ -77,6 +95,7 @@ fun AiBrushApp(
     val accessibilityConnected by viewModel.accessibilityConnected.collectAsStateWithLifecycle()
     val floatingBrushEnabled by viewModel.floatingBrushEnabled.collectAsStateWithLifecycle()
     val mcpState by viewModel.mcpState.collectAsStateWithLifecycle()
+    val funnelConfig by viewModel.funnelConfig.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState.feedbackMessage) {
@@ -164,6 +183,7 @@ fun AiBrushApp(
                     accessibilityConnected = accessibilityConnected,
                     floatingBrushEnabled = floatingBrushEnabled,
                     mcpState = mcpState,
+                    funnelConfig = funnelConfig,
                     onPromptChange = viewModel::setThemePrompt,
                     onBudgetModeChange = viewModel::setBudgetMode,
                     onImportReference = viewModel::importReferenceAndTrace,
@@ -173,6 +193,12 @@ fun AiBrushApp(
                     onOpenSettings = { viewModel.openSettings(true) },
                     onToggleFloatingBrush = viewModel::toggleFloatingBrush,
                     onToggleMcp = viewModel::toggleMcpServer,
+                    onToggleFunnel = viewModel::toggleFunnelMode,
+                    onFunnelUrlChange = viewModel::updateFunnelUrl,
+                    onRotateMcpToken = viewModel::rotateMcpToken,
+                    onAcceptPendingFunnelUrl = viewModel::acceptPendingFunnelUrl,
+                    onDismissPendingFunnelUrl = viewModel::dismissPendingFunnelUrl,
+                    onVerifyFunnel = viewModel::verifyFunnelConnection,
                     onPauseResume = viewModel::pauseOrResume,
                     onStop = viewModel::stopDrawing
                 )
