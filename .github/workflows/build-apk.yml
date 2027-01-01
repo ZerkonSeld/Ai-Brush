@@ -23,8 +23,16 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "platform-tools" "platforms;android-37" "build-tools;37.0.0"
+          SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDK_MANAGER" ]; then
+            SDK_MANAGER="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [ ! -x "$SDK_MANAGER" ]; then
+            SDK_MANAGER="$(find /opt /usr/local -type f -path '*/cmdline-tools/*/bin/sdkmanager' 2>/dev/null | sort | tail -n 1)"
+          fi
+          test -n "$SDK_MANAGER" && test -x "$SDK_MANAGER"
+          yes | "$SDK_MANAGER" --licenses > /dev/null || true
+          "$SDK_MANAGER" --install "platform-tools" "platforms;android-37"
 
       - name: Restore debug keystore
         run: |
