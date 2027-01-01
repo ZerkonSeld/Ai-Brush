@@ -209,6 +209,8 @@ func (m *androidPollingOSMon) Close() error {
 	return nil
 }
 
+func (m *androidPollingOSMon) IsInterestingInterface(iface string) bool { return true }
+
 func (m *androidPollingOSMon) Receive() (message, error) {
 	select {
 	case <-m.done:
@@ -290,16 +292,31 @@ def patch_netmon_linux(netmon_dir: pathlib.Path) -> None:
 
 
 def patch_netmon_go(netmon_dir: pathlib.Path) -> None:
-    """Pastikan netmon.New juga tidak menggagalkan daemon bila interfaceState awal kosong di Android."""
-    netmon_file = netmon_dir / "netmon.go"
-    if not netmon_file.exists():
+    """Pastikan netmon.New juga tidak menggagalkan daemon bila interfaceState awal kosong di Android.
+
+    Lokasi definisi unspecifiedMessage beda per versi Tailscale: di v1.78.3
+    ia ada di netmon_polling.go (build android) dan netmon_linux.go
+    (!android), BUKAN di netmon.go. Jadi jangan raise hanya karena tidak
+    ada di netmon.go; cari di semua file netmon*.go, dan bila tidak ada
+    definisinya sama sekali, definisikan di file fix agar tetap compile.
+    """
+    if not (netmon_dir / "netmon.go").exists():
         return
-    src = netmon_file.read_text(encoding="utf-8")
-    if "unspecifiedMessage" not in src:
-        raise RuntimeError("unspecifiedMessage tidak ditemukan di netmon.go")
+    has_unspecified = any(
+        "type unspecifiedMessage" in f.read_text(encoding="utf-8")
+        for f in sorted(netmon_dir.glob("netmon*.go"))
+    )
+    fix_src = ANDROID_NETMON_GO
+    if not has_unspecified:
+        print("unspecifiedMessage tidak ditemukan di netmon*.go; "
+              "menambahkan definisinya ke android_netmon_fix.go.")
+        fix_src += (
+            "\ntype unspecifiedMessage struct{}\n\n"
+            "func (unspecifiedMessage) ignore() bool { return false }\n"
+        )
     # Pastikan android_netmon_fix.go ditulis untuk build android
     fix_file = netmon_dir / "android_netmon_fix.go"
-    fix_file.write_text(ANDROID_NETMON_GO, encoding="utf-8")
+    fix_file.write_text(fix_src, encoding="utf-8")
     print(f"Wrote {fix_file}")
 
     # Pastikan juga osMon polling tersedia untuk OS lain (tidak memengaruhi non-android)
