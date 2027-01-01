@@ -79,6 +79,7 @@ fun StudioScreen(
     onToggleMcp: () -> Unit,
     onToggleFunnel: (Boolean) -> Unit,
     onFunnelUrlChange: (String) -> Unit,
+    onFunnelHostnameChange: (String) -> Unit,
     onRotateMcpToken: () -> Unit,
     onAcceptPendingFunnelUrl: () -> Unit,
     onDismissPendingFunnelUrl: () -> Unit,
@@ -331,6 +332,7 @@ fun StudioScreen(
                 onToggleMcp = onToggleMcp,
                 onToggleFunnel = onToggleFunnel,
                 onFunnelUrlChange = onFunnelUrlChange,
+                onFunnelHostnameChange = onFunnelHostnameChange,
                 onRotateMcpToken = onRotateMcpToken,
                 onAcceptPendingFunnelUrl = onAcceptPendingFunnelUrl,
                 onDismissPendingFunnelUrl = onDismissPendingFunnelUrl,
@@ -537,6 +539,7 @@ private fun McpAndFloatingBrushCard(
     onToggleMcp: () -> Unit,
     onToggleFunnel: (Boolean) -> Unit,
     onFunnelUrlChange: (String) -> Unit,
+    onFunnelHostnameChange: (String) -> Unit,
     onRotateMcpToken: () -> Unit,
     onAcceptPendingFunnelUrl: () -> Unit,
     onDismissPendingFunnelUrl: () -> Unit,
@@ -749,12 +752,35 @@ private fun McpAndFloatingBrushCard(
             }
 
             if (funnelConfig.enabled) {
+                val hostValid = funnelConfig.nodeHostname.isBlank() ||
+                    com.example.mcp.McpFunnelConfig.sanitizeHostname(funnelConfig.nodeHostname) != null
+                OutlinedTextField(
+                    value = funnelConfig.nodeHostname,
+                    onValueChange = onFunnelHostnameChange,
+                    label = { Text("Hostname Node (anonim, tanpa merk HP)") },
+                    placeholder = { Text("node-1") },
+                    singleLine = true,
+                    isError = !hostValid,
+                    supportingText = {
+                        Text(
+                            if (!hostValid) {
+                                "Gunakan huruf kecil, angka, atau '-' saja (contoh: node-1, mcp)."
+                            } else {
+                                "Link terbentuk: https://${funnelConfig.normalizedHostname}.<tailnet>.ts.net/mcp"
+                            }
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("funnel_hostname_input")
+                )
+
                 val urlValid = funnelConfig.publicBaseUrl.isBlank() || funnelConfig.normalizedOrigin != null
                 OutlinedTextField(
                     value = funnelConfig.publicBaseUrl,
                     onValueChange = onFunnelUrlChange,
                     label = { Text("URL Tailscale Funnel (HTTPS)") },
-                    placeholder = { Text("https://mcp.tailxxxx.ts.net") },
+                    placeholder = { Text("https://${funnelConfig.normalizedHostname}.tailxxxx.ts.net") },
                     singleLine = true,
                     isError = !urlValid,
                     supportingText = {
@@ -857,8 +883,9 @@ private fun McpAndFloatingBrushCard(
                 }
 
                 val funnelCmd = funnelConfig.buildFunnelCommands(mcpState.port)
+                val directCmd = funnelConfig.buildDirectAuthKeyCommand(mcpState.port)
                 Text(
-                    text = "Otomatis dari PC/Linux (login browser + Funnel + kirim URL ke HP):\n./scripts/start-tailscale-funnel.sh\nAtau manual:\n$funnelCmd",
+                    text = "Node otomatis dengan Auth Key (key tetap di env, tidak disimpan di APK/git):\n$funnelCmd\n\nAtau perintah langsung:\n$directCmd",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -869,10 +896,16 @@ private fun McpAndFloatingBrushCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { copyText("Perintah Tailscale Funnel", funnelCmd) },
+                        onClick = { copyText("Perintah Tailscale Auth Key", funnelCmd) },
                         modifier = Modifier.testTag("copy_funnel_cmd_button")
                     ) {
-                        Text("Salin Perintah")
+                        Text("Salin Skrip")
+                    }
+                    OutlinedButton(
+                        onClick = { copyText("Perintah Direct Auth Key", directCmd) },
+                        modifier = Modifier.testTag("copy_funnel_direct_cmd_button")
+                    ) {
+                        Text("Salin Direct")
                     }
                     OutlinedButton(
                         onClick = { copyText("Matikan Tailscale Funnel", funnelConfig.buildDisableCommand()) },
@@ -892,7 +925,7 @@ private fun McpAndFloatingBrushCard(
                 }
 
                 Text(
-                    text = "Catatan: tombol Admin Tailscale hanya membuka dashboard browser (tidak membuat node 'mcp' otomatis). Untuk node bernama 'mcp', jalankan ./scripts/start-tailscale-funnel.sh (atau tailscale up --hostname=mcp di PC/Linux/perangkat baru). Matikan Funnel setelah selesai.",
+                    text = "Checklist Admin Tailscale: (1) Settings → Keys → Generate auth key (Reusable + Pre-approved). (2) ACL nodeAttrs cap 'funnel' + HTTPS Certificates aktif. (3) Machines → ${funnelConfig.normalizedHostname} → matikan Key expiry. (4) Restart berikutnya otomatis konek tanpa auth key lagi.",
                     style = MaterialTheme.typography.bodySmall,
                     color = HonestAmber
                 )

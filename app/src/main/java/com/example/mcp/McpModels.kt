@@ -13,9 +13,13 @@ import java.security.SecureRandom
 data class McpFunnelConfig(
     val enabled: Boolean = false,
     val publicBaseUrl: String = "",
-    val authToken: String = ""
+    val authToken: String = "",
+    val nodeHostname: String = DEFAULT_NODE_HOSTNAME
 ) {
-    /** URL origin HTTPS tervalidasi (mis. https://pc-ku.tail1234.ts.net) atau null jika tidak valid/kosong. */
+    val normalizedHostname: String
+        get() = sanitizeHostname(nodeHostname) ?: DEFAULT_NODE_HOSTNAME
+
+    /** URL origin HTTPS tervalidasi (mis. https://node-1.tail1234.ts.net) atau null jika tidak valid/kosong. */
     val normalizedOrigin: String? get() = normalizeTailscaleOrigin(publicBaseUrl)
 
     /** Endpoint MCP publik lengkap (https://<host>.ts.net/mcp) atau null bila URL belum valid. */
@@ -26,9 +30,12 @@ data class McpFunnelConfig(
     val isReadyForExternal: Boolean
         get() = enabled && isTokenStrong && normalizedOrigin != null
 
-    /** Perintah siap salin untuk meneruskan port HP ke Tailscale Funnel di PC/node Linux/macOS. */
+    /** Perintah siap salin (tanpa menyimpan auth key di kode/aplikasi) untuk node terisolasi persisten. */
     fun buildFunnelCommands(port: Int = McpServerState.DEFAULT_PORT): String =
-        "adb forward tcp:$port tcp:$port && tailscale funnel --bg $port"
+        "TAILSCALE_AUTHKEY=\"\$TS_AUTHKEY\" TAILSCALE_HOSTNAME=$normalizedHostname MCP_PORT=$port ISOLATED_NODE=1 ./scripts/start-tailscale-funnel.sh"
+
+    fun buildDirectAuthKeyCommand(port: Int = McpServerState.DEFAULT_PORT): String =
+        "tailscale up --authkey=<key> --hostname=$normalizedHostname && tailscale funnel --bg $port"
 
     fun buildDisableCommand(): String = "tailscale funnel --bg off"
 
@@ -48,8 +55,16 @@ data class McpFunnelConfig(
 
     companion object {
         const val MIN_TOKEN_LENGTH = 24
+        const val DEFAULT_NODE_HOSTNAME = "node-1"
         private const val HEX_CHARS = "0123456789abcdef"
+        private val HOSTNAME_REGEX = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
         private val secureRandom = SecureRandom()
+
+        fun sanitizeHostname(raw: String): String? {
+            val clean = raw.trim().lowercase()
+            if (clean.isEmpty() || clean.length > 63) return null
+            return clean.takeIf { HOSTNAME_REGEX.matches(it) }
+        }
 
         /** Token acak kriptografis 192-bit (48 karakter hex, aman di API 24+ & JVM). */
         fun generateToken(): String {

@@ -346,6 +346,12 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateFunnelHostname(hostname: String) {
+        val updated = ExecutionBus.funnelConfig.value.copy(nodeHostname = hostname)
+        prefs.saveMcpFunnelConfig(updated)
+        ExecutionBus.syncFunnelConfig(updated)
+    }
+
     fun handleFunnelDeepLink(rawUri: String?) {
         val validatedOrigin = com.example.mcp.McpFunnelVerifier.extractValidatedFunnelOriginFromDeepLink(rawUri)
         if (validatedOrigin == null) {

@@ -33,7 +33,9 @@ class LocalPreferences(context: Context) {
     fun loadMcpFunnelConfig(): McpFunnelConfig = McpFunnelConfig(
         enabled = prefs.getBoolean(KEY_MCP_FUNNEL_ENABLED, false),
         publicBaseUrl = prefs.getString(KEY_MCP_FUNNEL_URL, "") ?: "",
-        authToken = prefs.getString(KEY_MCP_AUTH_TOKEN, "") ?: ""
+        authToken = prefs.getString(KEY_MCP_AUTH_TOKEN, "") ?: "",
+        nodeHostname = prefs.getString(KEY_MCP_NODE_HOSTNAME, McpFunnelConfig.DEFAULT_NODE_HOSTNAME)
+            ?: McpFunnelConfig.DEFAULT_NODE_HOSTNAME
     )
 
     fun saveMcpFunnelConfig(config: McpFunnelConfig) {
@@ -41,6 +43,7 @@ class LocalPreferences(context: Context) {
             .putBoolean(KEY_MCP_FUNNEL_ENABLED, config.enabled)
             .putString(KEY_MCP_FUNNEL_URL, config.publicBaseUrl.trim())
             .putString(KEY_MCP_AUTH_TOKEN, config.authToken.trim())
+            .putString(KEY_MCP_NODE_HOSTNAME, config.normalizedHostname)
             .apply()
     }
 
@@ -144,5 +147,6 @@ class LocalPreferences(context: Context) {
         private const val KEY_MCP_FUNNEL_ENABLED = "mcp_funnel_enabled"
         private const val KEY_MCP_FUNNEL_URL = "mcp_funnel_url"
         private const val KEY_MCP_AUTH_TOKEN = "mcp_auth_token"
+        private const val KEY_MCP_NODE_HOSTNAME = "mcp_node_hostname"
     }
 }

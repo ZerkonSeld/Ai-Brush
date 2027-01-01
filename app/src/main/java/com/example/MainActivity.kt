@@ -195,6 +195,7 @@ fun AiBrushApp(
                     onToggleMcp = viewModel::toggleMcpServer,
                     onToggleFunnel = viewModel::toggleFunnelMode,
                     onFunnelUrlChange = viewModel::updateFunnelUrl,
+                    onFunnelHostnameChange = viewModel::updateFunnelHostname,
                     onRotateMcpToken = viewModel::rotateMcpToken,
                     onAcceptPendingFunnelUrl = viewModel::acceptPendingFunnelUrl,
                     onDismissPendingFunnelUrl = viewModel::dismissPendingFunnelUrl,

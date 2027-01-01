@@ -566,5 +566,14 @@ class ExampleRobolectricTest {
                 )
             )
             assertTrue(rejected is com.example.mcp.McpFunnelVerifyState.Failed)
+
+            // Validasi hostname node anonim & perintah authkey tanpa secret tertanam
+            assertEquals("node-1", com.example.mcp.McpFunnelConfig.sanitizeHostname("node-1"))
+            assertEquals("mcp-hp", com.example.mcp.McpFunnelConfig.sanitizeHostname("  MCP-HP  "))
+            org.junit.Assert.assertNull(com.example.mcp.McpFunnelConfig.sanitizeHostname("node 1; rm -rf /"))
+            org.junit.Assert.assertNull(com.example.mcp.McpFunnelConfig.sanitizeHostname("-bad"))
+            val cmdCfg = com.example.mcp.McpFunnelConfig(enabled = true, nodeHostname = "node-1")
+            assertTrue(cmdCfg.buildFunnelCommands(20129).contains("TAILSCALE_HOSTNAME=node-1"))
+            assertTrue(cmdCfg.buildDirectAuthKeyCommand(20129).contains("--authkey=<key> --hostname=node-1"))
         }
 }
