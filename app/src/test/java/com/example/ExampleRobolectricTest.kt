@@ -576,4 +576,67 @@ class ExampleRobolectricTest {
             assertTrue(cmdCfg.buildFunnelCommands(20129).contains("TAILSCALE_HOSTNAME=node-1"))
             assertTrue(cmdCfg.buildDirectAuthKeyCommand(20129).contains("--authkey=<key> --hostname=node-1"))
         }
+
+    @Test
+    fun `EmbeddedTailscaleManager builds safe daemon args, LocalAPI serve-config, status cap funnel parsing, and redacts secrets`() {
+        // 1. AuthKey validation
+        org.junit.Assert.assertNull(com.example.mcp.EmbeddedTailscaleManager.validateAuthKey("tskey-auth-1234567890abcdef"))
+        org.junit.Assert.assertNotNull(com.example.mcp.EmbeddedTailscaleManager.validateAuthKey("bukan-key"))
+        org.junit.Assert.assertNotNull(com.example.mcp.EmbeddedTailscaleManager.validateAuthKey("tskey-short"))
+        org.junit.Assert.assertNotNull(com.example.mcp.EmbeddedTailscaleManager.validateAuthKey("tskey-auth-1234 5678\nrm -rf"))
+
+        // 2. Daemon & CLI arg construction (parameterized list, userspace-networking, authkey file)
+        val daemonArgs = com.example.mcp.EmbeddedTailscaleManager.buildDaemonArgs(
+            daemonBin = File("/data/app/lib/arm64/libtailscaled.so"),
+            socketFile = File("/data/user/0/app/files/tailscale/tailscaled.sock"),
+            stateDir = File("/data/user/0/app/files/tailscale"),
+            stateFile = File("/data/user/0/app/files/tailscale/tailscaled.state")
+        )
+        assertTrue(daemonArgs.contains("--tun=userspace-networking"))
+        assertTrue(daemonArgs.any { it.startsWith("--statedir=") })
+
+        val upArgs = com.example.mcp.EmbeddedTailscaleManager.buildUpArgs(
+            cliBin = File("/data/app/lib/arm64/libtailscale.so"),
+            socketFile = File("/data/user/0/app/files/tailscale/tailscaled.sock"),
+            hostname = "node-1",
+            authKeyFile = File("/data/user/0/app/cache/ts_ak_1.key")
+        )
+        assertTrue(upArgs.contains("--hostname=node-1"))
+        assertTrue(upArgs.contains("--authkey=file:/data/user/0/app/cache/ts_ak_1.key"))
+
+        // 3. LocalAPI serve-config targets loopback 127.0.0.1:20129 with AllowFunnel
+        val serveJson = org.json.JSONObject(
+            com.example.mcp.EmbeddedTailscaleManager.buildLocalApiServeConfigJson("node-1.tail1234.ts.net", 20129, enableFunnel = true)
+        )
+        val proxyUrl = serveJson
+            .getJSONObject("Web")
+            .getJSONObject("node-1.tail1234.ts.net:443")
+            .getJSONObject("Handlers")
+            .getJSONObject("/")
+            .getString("Proxy")
+        assertEquals("http://127.0.0.1:20129", proxyUrl)
+        assertTrue(serveJson.getJSONObject("AllowFunnel").getBoolean("node-1.tail1234.ts.net:443"))
+
+        // 4. Status JSON & cap funnel detection (present vs absent)
+        val stOk = com.example.mcp.EmbeddedTailscaleManager.parseStatusJson(
+            """{"BackendState":"Running","Self":{"DNSName":"node-1.tail1234.ts.net.","Capabilities":["https://tailscale.com/cap/funnel"]}}"""
+        )
+        assertEquals("Running", stOk?.backendState)
+        assertEquals("node-1.tail1234.ts.net", stOk?.dnsName)
+        assertEquals(true, stOk?.funnelCapable)
+
+        val stNoCap = com.example.mcp.EmbeddedTailscaleManager.parseStatusJson(
+            """{"BackendState":"Running","Self":{"DNSName":"node-1.tail1234.ts.net.","Capabilities":[]}}"""
+        )
+        assertEquals(false, stNoCap?.funnelCapable)
+
+        // 5. Secret redaction in logs
+        val redacted = com.example.mcp.EmbeddedTailscaleManager.redactSecrets(
+            "up auth=tskey-auth-SECRET_999 Authorization: Bearer abcDEF123"
+        )
+        assertTrue(!redacted.contains("SECRET_999"))
+        assertTrue(!redacted.contains("abcDEF123"))
+        assertTrue(redacted.contains("tskey-***REDACTED***"))
+        assertTrue(redacted.contains("Bearer ***REDACTED***"))
+    }
 }

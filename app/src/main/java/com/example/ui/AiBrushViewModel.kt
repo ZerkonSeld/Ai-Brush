@@ -63,13 +63,15 @@ data class AiBrushUiState(
     val feedbackMessage: String? = null,
     val shouldAutoMinimize: Boolean = false,
     val pendingFunnelUrl: String? = null,
-    val funnelVerifyState: com.example.mcp.McpFunnelVerifyState = com.example.mcp.McpFunnelVerifyState.Idle
+    val funnelVerifyState: com.example.mcp.McpFunnelVerifyState = com.example.mcp.McpFunnelVerifyState.Idle,
+    val tailscaleAuthKeyInput: String = ""
 )
 
 class AiBrushViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = LocalPreferences(application)
     private val providerClient = OpenAiCompatibleProvider()
+    private val embeddedTailscale = com.example.mcp.EmbeddedTailscaleManager(application)
 
     private val _uiState = MutableStateFlow(
         AiBrushUiState(
@@ -84,10 +86,31 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
     val floatingBrushEnabled = ExecutionBus.floatingBrushEnabled
     val mcpState = ExecutionBus.mcpState
     val funnelConfig = ExecutionBus.funnelConfig
+    val embeddedTailscaleState = embeddedTailscale.state
 
     init {
+        val savedFunnel = prefs.loadMcpFunnelConfig()
         ExecutionBus.syncCalibration(_uiState.value.calibration)
-        ExecutionBus.syncFunnelConfig(prefs.loadMcpFunnelConfig())
+        ExecutionBus.syncFunnelConfig(savedFunnel)
+        // Bila Funnel aktif & state node sudah tersimpan di HP, hubungkan ulang otomatis saat startup
+        val emb = embeddedTailscale.state.value
+        if (savedFunnel.enabled && emb.hasDaemonBinary && emb.hasSavedState) {
+            viewModelScope.launch {
+                ExecutionBus.startMcpServer()
+                val res = embeddedTailscale.startNodeAndFunnel(
+                    hostname = savedFunnel.normalizedHostname,
+                    authKey = "",
+                    mcpPort = com.example.mcp.McpServerState.DEFAULT_PORT
+                )
+                if (res.isSuccess) {
+                    val origin = res.getOrThrow()
+                    val updated = ExecutionBus.funnelConfig.value.copy(publicBaseUrl = origin)
+                    prefs.saveMcpFunnelConfig(updated)
+                    ExecutionBus.syncFunnelConfig(updated)
+                    ExecutionBus.restartMcpServerIfRunning()
+                }
+            }
+        }
         ExecutionBus.onPlanFromMcp = { plan ->
             renderPlanToBitmapAsync(plan, includeScaffold = false)
             _uiState.update {
@@ -115,6 +138,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         ExecutionBus.onPlanFromMcp = null
         ExecutionBus.onCalibrationScanned = null
+        viewModelScope.launch { embeddedTailscale.stopNodeAndFunnel() }
         super.onCleared()
     }
 
@@ -350,6 +374,76 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
         val updated = ExecutionBus.funnelConfig.value.copy(nodeHostname = hostname)
         prefs.saveMcpFunnelConfig(updated)
         ExecutionBus.syncFunnelConfig(updated)
+    }
+
+    fun updateTailscaleAuthKeyInput(key: String) {
+        _uiState.update { it.copy(tailscaleAuthKeyInput = key) }
+    }
+
+    fun startEmbeddedTailscaleFunnel() {
+        viewModelScope.launch {
+            val cur = ExecutionBus.funnelConfig.value
+            val token = if (cur.isTokenStrong) cur.authToken else com.example.mcp.McpFunnelConfig.generateToken()
+            val prepared = cur.copy(enabled = true, authToken = token)
+            prefs.saveMcpFunnelConfig(prepared)
+            ExecutionBus.syncFunnelConfig(prepared)
+
+            val mcpRes = ExecutionBus.startMcpServer()
+            if (mcpRes.isFailure) {
+                _uiState.update {
+                    it.copy(feedbackMessage = "Gagal menyalakan MCP lokal: ${mcpRes.exceptionOrNull()?.message}")
+                }
+                return@launch
+            }
+
+            val rawKey = _uiState.value.tailscaleAuthKeyInput
+            val res = embeddedTailscale.startNodeAndFunnel(
+                hostname = prepared.normalizedHostname,
+                authKey = rawKey,
+                mcpPort = com.example.mcp.McpServerState.DEFAULT_PORT
+            )
+            if (res.isSuccess) {
+                val origin = res.getOrThrow()
+                val finalized = ExecutionBus.funnelConfig.value.copy(
+                    enabled = true,
+                    publicBaseUrl = origin,
+                    authToken = token
+                )
+                prefs.saveMcpFunnelConfig(finalized)
+                ExecutionBus.syncFunnelConfig(finalized)
+                ExecutionBus.restartMcpServerIfRunning()
+                _uiState.update {
+                    it.copy(
+                        tailscaleAuthKeyInput = "",
+                        funnelVerifyState = com.example.mcp.McpFunnelVerifyState.Idle,
+                        feedbackMessage = "Node & Funnel aktif di $origin/mcp (state tersimpan untuk restart berikutnya)."
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(feedbackMessage = res.exceptionOrNull()?.message ?: "Gagal menyalakan node Tailscale di HP.")
+                }
+            }
+        }
+    }
+
+    fun stopEmbeddedTailscaleFunnel() {
+        viewModelScope.launch {
+            embeddedTailscale.stopNodeAndFunnel()
+            _uiState.update { it.copy(feedbackMessage = "Node Tailscale dihentikan (state login tetap tersimpan).") }
+        }
+    }
+
+    fun resetEmbeddedTailscaleState() {
+        viewModelScope.launch {
+            embeddedTailscale.clearSavedState()
+            _uiState.update {
+                it.copy(
+                    tailscaleAuthKeyInput = "",
+                    feedbackMessage = "State Tailscale dihapus — Auth Key perlu dimasukkan lagi saat mulai."
+                )
+            }
+        }
     }
 
     fun handleFunnelDeepLink(rawUri: String?) {

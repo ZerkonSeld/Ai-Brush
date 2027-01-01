@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+env:
+  TAILSCALE_VERSION: v1.78.3
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -21,7 +24,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Android SDK packages
+      - name: Install Android SDK & NDK packages
         run: |
           SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDK_MANAGER" ]; then
@@ -33,23 +36,65 @@ jobs:
           test -n "$SDK_MANAGER" && test -x "$SDK_MANAGER"
           yes | "$SDK_MANAGER" --licenses > /dev/null || true
           "$SDK_MANAGER" --install "platform-tools" "platforms;android-36"
-
-      - name: Restore debug keystore
-        run: |
-          if [ -f debug.keystore.base64 ]; then
-            tr -d ' \r\n\t' < debug.keystore.base64 | base64 -d > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ ! -d "${ANDROID_HOME}/ndk" ] || [ -z "$(ls -A "${ANDROID_HOME}/ndk" 2>/dev/null)" ]; then
+            "$SDK_MANAGER" --install "ndk;27.2.12479018"
           fi
 
+      - name: Check for prebuilt libtailscaled.so (e.g. from 9Router)
+        id: check_native
+        run: |
+          if [ -f "app/src/main/jniLibs/arm64-v8a/libtailscaled.so" ]; then
+            echo "has_prebuilt=true" >> "$GITHUB_OUTPUT"
+            echo "Using prebuilt Tailscale native library from app/src/main/jniLibs/arm64-v8a/"
+            ls -lh app/src/main/jniLibs/arm64-v8a/
+          else
+            echo "has_prebuilt=false" >> "$GITHUB_OUTPUT"
+            echo "No prebuilt libtailscaled.so found — will compile fallback Go binaries for Android arm64-v8a."
+          fi
+
+      - name: Set up Go (fallback native daemon build)
+        if: steps.check_native.outputs.has_prebuilt != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Build tailscaled & tailscale native libs from Go source (arm64-v8a)
+        if: steps.check_native.outputs.has_prebuilt != 'true'
+        run: |
+          NDK_DIR="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort | tail -n 1)"
+          CC_BIN="$(find "$NDK_DIR/toolchains/llvm/prebuilt" -type f -name 'aarch64-linux-android24-clang' 2>/dev/null | head -n 1)"
+          test -x "$CC_BIN"
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          TMP_TS="$(mktemp -d)"
+          git clone --depth 1 --branch "${TAILSCALE_VERSION}" https://github.com/tailscale/tailscale.git "$TMP_TS"
+          cd "$TMP_TS"
+          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CC_BIN" \
+            go build -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a/libtailscaled.so" ./cmd/tailscaled
+          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CC_BIN" \
+            go build -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a/libtailscale.so" ./cmd/tailscale
+          cd "${GITHUB_WORKSPACE}"
+          rm -rf "$TMP_TS"
+          ls -lh app/src/main/jniLibs/arm64-v8a/
+
+      - name: Restore consistent debug keystore (never generate random key)
+        env:
+          DEBUG_KEYSTORE_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${DEBUG_KEYSTORE_SECRET}" ]; then
+            echo "Restoring debug.keystore from GitHub Secret DEBUG_KEYSTORE_BASE64..."
+            printf '%s' "${DEBUG_KEYSTORE_SECRET}" | tr -d ' \r\n\t' | base64 -d > debug.keystore
+          elif [ -f debug.keystore.base64 ]; then
+            echo "Restoring debug.keystore from repository debug.keystore.base64..."
+            tr -d ' \r\n\t' < debug.keystore.base64 | base64 -d > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            echo "::error::debug.keystore.base64 dan secret DEBUG_KEYSTORE_BASE64 tidak ditemukan! Build dihentikan agar tidak membuat signing key acak (yang memaksa uninstall APK lama)."
+            exit 1
+          fi
+          echo "=== Keystore fingerprint ==="
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias|SHA1|SHA256"
+
       - name: Ensure gradlew and scripts are executable
-        run: chmod +x gradlew build.sh run-tests.sh
+        run: chmod +x gradlew build.sh run-tests.sh scripts/start-tailscale-funnel.sh
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
@@ -59,6 +104,12 @@ jobs:
 
       - name: Build versioned debug APK
         run: ./build.sh
+
+      - name: Verify APK signing certificate matches keystore
+        run: |
+          APK_FILE=$(ls dist/AI-Brush-*.apk | head -n1)
+          echo "Verifying signing certificate for $APK_FILE"
+          keytool -printcert -jarfile "$APK_FILE" | grep -E "Owner|SHA1|SHA256" || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

@@ -68,6 +68,7 @@ fun StudioScreen(
     floatingBrushEnabled: Boolean,
     mcpState: com.example.mcp.McpServerState,
     funnelConfig: com.example.mcp.McpFunnelConfig,
+    embeddedTailscaleState: com.example.mcp.EmbeddedTailscaleState,
     onPromptChange: (String) -> Unit,
     onBudgetModeChange: (DrawBudgetMode) -> Unit,
     onImportReference: (Uri) -> Unit,
@@ -80,6 +81,10 @@ fun StudioScreen(
     onToggleFunnel: (Boolean) -> Unit,
     onFunnelUrlChange: (String) -> Unit,
     onFunnelHostnameChange: (String) -> Unit,
+    onAuthKeyInputChange: (String) -> Unit,
+    onStartEmbeddedFunnel: () -> Unit,
+    onStopEmbeddedFunnel: () -> Unit,
+    onResetEmbeddedState: () -> Unit,
     onRotateMcpToken: () -> Unit,
     onAcceptPendingFunnelUrl: () -> Unit,
     onDismissPendingFunnelUrl: () -> Unit,
@@ -326,13 +331,19 @@ fun StudioScreen(
                 floatingBrushEnabled = floatingBrushEnabled,
                 mcpState = mcpState,
                 funnelConfig = funnelConfig,
+                embeddedTailscaleState = embeddedTailscaleState,
                 pendingFunnelUrl = uiState.pendingFunnelUrl,
                 funnelVerifyState = uiState.funnelVerifyState,
+                authKeyInput = uiState.tailscaleAuthKeyInput,
                 onToggleFloatingBrush = onToggleFloatingBrush,
                 onToggleMcp = onToggleMcp,
                 onToggleFunnel = onToggleFunnel,
                 onFunnelUrlChange = onFunnelUrlChange,
                 onFunnelHostnameChange = onFunnelHostnameChange,
+                onAuthKeyInputChange = onAuthKeyInputChange,
+                onStartEmbeddedFunnel = onStartEmbeddedFunnel,
+                onStopEmbeddedFunnel = onStopEmbeddedFunnel,
+                onResetEmbeddedState = onResetEmbeddedState,
                 onRotateMcpToken = onRotateMcpToken,
                 onAcceptPendingFunnelUrl = onAcceptPendingFunnelUrl,
                 onDismissPendingFunnelUrl = onDismissPendingFunnelUrl,
@@ -533,13 +544,19 @@ private fun McpAndFloatingBrushCard(
     floatingBrushEnabled: Boolean,
     mcpState: com.example.mcp.McpServerState,
     funnelConfig: com.example.mcp.McpFunnelConfig,
+    embeddedTailscaleState: com.example.mcp.EmbeddedTailscaleState,
     pendingFunnelUrl: String?,
     funnelVerifyState: com.example.mcp.McpFunnelVerifyState,
+    authKeyInput: String,
     onToggleFloatingBrush: (Boolean) -> Unit,
     onToggleMcp: () -> Unit,
     onToggleFunnel: (Boolean) -> Unit,
     onFunnelUrlChange: (String) -> Unit,
     onFunnelHostnameChange: (String) -> Unit,
+    onAuthKeyInputChange: (String) -> Unit,
+    onStartEmbeddedFunnel: () -> Unit,
+    onStopEmbeddedFunnel: () -> Unit,
+    onResetEmbeddedState: () -> Unit,
     onRotateMcpToken: () -> Unit,
     onAcceptPendingFunnelUrl: () -> Unit,
     onDismissPendingFunnelUrl: () -> Unit,
@@ -774,6 +791,96 @@ private fun McpAndFloatingBrushCard(
                         .fillMaxWidth()
                         .testTag("funnel_hostname_input")
                 )
+
+                // Panel Daemon Tailscale Tertanam (di dalam APK, gaya 9Router)
+                val emb = embeddedTailscaleState
+                val embBusy = emb.phase == com.example.mcp.EmbeddedTailscalePhase.STARTING ||
+                    emb.phase == com.example.mcp.EmbeddedTailscalePhase.CONNECTING
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (emb.funnelActive) VerifiedGreen else MaterialTheme.colorScheme.outline
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Daemon Tailscale di APK · ${emb.phase.label}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (emb.funnelActive) VerifiedGreen else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = emb.statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        OutlinedTextField(
+                            value = authKeyInput,
+                            onValueChange = onAuthKeyInputChange,
+                            label = {
+                                Text(
+                                    if (emb.hasSavedState) {
+                                        "Tailscale Auth Key (opsional, state login sudah tersimpan)"
+                                    } else {
+                                        "Tailscale Auth Key (tskey-auth-... · sekali saja)"
+                                    }
+                                )
+                            },
+                            placeholder = { Text("tskey-auth-...") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("tailscale_authkey_input")
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (emb.funnelActive || embBusy) {
+                                OutlinedButton(
+                                    onClick = onStopEmbeddedFunnel,
+                                    modifier = Modifier.testTag("stop_embedded_funnel_button")
+                                ) {
+                                    Text(if (embBusy) "Batalkan" else "Matikan Node")
+                                }
+                            } else {
+                                Button(
+                                    onClick = onStartEmbeddedFunnel,
+                                    enabled = emb.hasDaemonBinary,
+                                    modifier = Modifier.testTag("start_embedded_funnel_button")
+                                ) {
+                                    Text("Nyalakan Node & Funnel di HP")
+                                }
+                            }
+                            if (emb.hasSavedState) {
+                                OutlinedButton(
+                                    onClick = onResetEmbeddedState,
+                                    modifier = Modifier.testTag("reset_embedded_state_button")
+                                ) {
+                                    Text("Reset State")
+                                }
+                            }
+                        }
+
+                        if (!emb.lastLogSnippet.isNullOrBlank()) {
+                            Text(
+                                text = emb.lastLogSnippet,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
 
                 val urlValid = funnelConfig.publicBaseUrl.isBlank() || funnelConfig.normalizedOrigin != null
                 OutlinedTextField(

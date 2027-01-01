@@ -96,6 +96,7 @@ fun AiBrushApp(
     val floatingBrushEnabled by viewModel.floatingBrushEnabled.collectAsStateWithLifecycle()
     val mcpState by viewModel.mcpState.collectAsStateWithLifecycle()
     val funnelConfig by viewModel.funnelConfig.collectAsStateWithLifecycle()
+    val embeddedTailscaleState by viewModel.embeddedTailscaleState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState.feedbackMessage) {
@@ -184,6 +185,7 @@ fun AiBrushApp(
                     floatingBrushEnabled = floatingBrushEnabled,
                     mcpState = mcpState,
                     funnelConfig = funnelConfig,
+                    embeddedTailscaleState = embeddedTailscaleState,
                     onPromptChange = viewModel::setThemePrompt,
                     onBudgetModeChange = viewModel::setBudgetMode,
                     onImportReference = viewModel::importReferenceAndTrace,
@@ -196,6 +198,10 @@ fun AiBrushApp(
                     onToggleFunnel = viewModel::toggleFunnelMode,
                     onFunnelUrlChange = viewModel::updateFunnelUrl,
                     onFunnelHostnameChange = viewModel::updateFunnelHostname,
+                    onAuthKeyInputChange = viewModel::updateTailscaleAuthKeyInput,
+                    onStartEmbeddedFunnel = viewModel::startEmbeddedTailscaleFunnel,
+                    onStopEmbeddedFunnel = viewModel::stopEmbeddedTailscaleFunnel,
+                    onResetEmbeddedState = viewModel::resetEmbeddedTailscaleState,
                     onRotateMcpToken = viewModel::rotateMcpToken,
                     onAcceptPendingFunnelUrl = viewModel::acceptPendingFunnelUrl,
                     onDismissPendingFunnelUrl = viewModel::dismissPendingFunnelUrl,

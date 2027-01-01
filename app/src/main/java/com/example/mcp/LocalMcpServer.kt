@@ -158,6 +158,7 @@ class LocalMcpServer(
             }
 
             if (!checkRateLimit()) {
+                drainSmallBody(input, headers)
                 writeHttp(
                     output,
                     429,
@@ -166,6 +167,7 @@ class LocalMcpServer(
                     """{"error":"Terlalu banyak permintaan MCP. Coba lagi sebentar."}""",
                     allowedOrigin
                 )
+                finishSocketOutput(sock)
                 return
             }
 
@@ -178,28 +180,36 @@ class LocalMcpServer(
                 val tokenValid = (bearer != null && constantTimeEquals(bearer, expectedTokenBytes)) ||
                     (custom != null && constantTimeEquals(custom, expectedTokenBytes))
                 if (!tokenValid) {
+                    drainSmallBody(input, headers)
                     writeHttp(output, 401, "Unauthorized", "application/json", """{"error":"Token MCP tidak valid"}""", allowedOrigin)
+                    finishSocketOutput(sock)
                     return
                 }
             }
 
             if (origin != null && allowedOrigin == null && path != "/health") {
+                drainSmallBody(input, headers)
                 writeHttp(output, 403, "Forbidden", "application/json", """{"error":"Origin tidak diizinkan"}""")
+                finishSocketOutput(sock)
                 return
             }
 
             if (method != "POST" || (path != "/mcp" && path != "/")) {
+                drainSmallBody(input, headers)
                 writeHttp(output, 404, "Not Found", "application/json", """{"error":"Gunakan POST /mcp atau GET /health"}""", allowedOrigin)
+                finishSocketOutput(sock)
                 return
             }
 
             val contentLength = headers["content-length"]?.toIntOrNull()
             if (contentLength == null || contentLength < 0) {
                 writeHttp(output, 411, "Length Required", "application/json", """{"error":"Header Content-Length wajib ada"}""", allowedOrigin)
+                finishSocketOutput(sock)
                 return
             }
             if (contentLength > MAX_BODY_BYTES) {
                 writeHttp(output, 413, "Payload Too Large", "application/json", """{"error":"Body terlalu besar (maks 2 MB)"}""", allowedOrigin)
+                finishSocketOutput(sock)
                 return
             }
 
@@ -221,6 +231,26 @@ class LocalMcpServer(
             } else {
                 writeHttp(output, 200, "OK", "application/json", responseJson, allowedOrigin)
             }
+            finishSocketOutput(sock)
+        }
+    }
+
+    private fun drainSmallBody(input: BufferedInputStream, headers: Map<String, String>) {
+        val len = headers["content-length"]?.toIntOrNull() ?: return
+        if (len <= 0 || len > 64 * 1024) return
+        val buf = ByteArray(1024)
+        var remaining = len
+        while (remaining > 0) {
+            val r = input.read(buf, 0, minOf(buf.size, remaining))
+            if (r < 0) break
+            remaining -= r
+        }
+    }
+
+    private fun finishSocketOutput(sock: Socket) {
+        try {
+            sock.shutdownOutput()
+        } catch (_: Exception) {
         }
     }
 

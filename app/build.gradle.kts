@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.aibrush.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 9
-    versionName = "1.5.3"
+    versionCode = 10
+    versionName = "1.6.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -64,6 +64,13 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  packaging {
+    jniLibs {
+      // Ekstrak libtailscaled.so / libtailscale.so ke nativeLibraryDir agar bisa dieksekusi langsung.
+      useLegacyPackaging = true
+      keepDebugSymbols += setOf("**/libtailscale*.so")
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
