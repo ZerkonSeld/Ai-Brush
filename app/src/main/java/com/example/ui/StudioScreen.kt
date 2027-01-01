@@ -714,14 +714,14 @@ private fun McpAndFloatingBrushCard(
                 OutlinedTextField(
                     value = funnelConfig.nodeHostname,
                     onValueChange = onFunnelHostnameChange,
-                    label = { Text("Hostname Node (default: node-1)") },
-                    placeholder = { Text("node-1") },
+                    label = { Text("Hostname Node (default: node-brush)") },
+                    placeholder = { Text("node-brush") },
                     singleLine = true,
                     isError = !hostValid,
                     supportingText = {
                         Text(
                             if (!hostValid) {
-                                "Gunakan huruf kecil, angka, atau '-' saja (contoh: node-1)."
+                                "Gunakan huruf kecil, angka, atau '-' saja (contoh: node-brush). node-1 dipakai 9Router, jangan dipakai di sini."
                             } else {
                                 "Link target: https://${funnelConfig.normalizedHostname}.<tailnet>.ts.net/mcp"
                             }
@@ -757,6 +757,31 @@ private fun McpAndFloatingBrushCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
+                        // Login lewat Browser: muncul saat daemon menunggu persetujuan login.
+                        val loginUrl = emb.loginUrl
+                        if (loginUrl != null) {
+                            val ctx = LocalContext.current
+                            Button(
+                                onClick = {
+                                    ctx.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("tailscale_browser_login_button")
+                            ) {
+                                Text("Login lewat Browser")
+                            }
+                            Text(
+                                text = "Setujui node di browser, lalu kembali ke sini — Funnel lanjut otomatis. Auth Key di bawah hanya opsi lain, boleh dikosongkan.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                        }
+
                         if (!emb.hasSavedState || authKeyInput.isNotEmpty()) {
                             OutlinedTextField(
                                 value = authKeyInput,
@@ -766,7 +791,7 @@ private fun McpAndFloatingBrushCard(
                                         if (emb.hasSavedState) {
                                             "Auth Key Baru (opsional)"
                                         } else {
-                                            "Tailscale Auth Key (sekali saja: tskey-auth-...)"
+                                            "Auth Key (opsional — kosongkan untuk login browser)"
                                         }
                                     )
                                 },

@@ -17,7 +17,12 @@ data class McpFunnelConfig(
     val nodeHostname: String = DEFAULT_NODE_HOSTNAME
 ) {
     val normalizedHostname: String
-        get() = sanitizeHostname(nodeHostname) ?: DEFAULT_NODE_HOSTNAME
+        get() {
+            val clean = sanitizeHostname(nodeHostname) ?: return DEFAULT_NODE_HOSTNAME
+            // "node-1" adalah default lama yang bentrok dengan node 9Router pemilik;
+            // migrasi otomatis ke hostname unik AI Brush.
+            return if (clean == LEGACY_NODE_HOSTNAME) DEFAULT_NODE_HOSTNAME else clean
+        }
 
     /** URL origin HTTPS tervalidasi (mis. https://node-1.tail1234.ts.net) atau null jika tidak valid/kosong. */
     val normalizedOrigin: String? get() = normalizeTailscaleOrigin(publicBaseUrl)
@@ -55,7 +60,8 @@ data class McpFunnelConfig(
 
     companion object {
         const val MIN_TOKEN_LENGTH = 24
-        const val DEFAULT_NODE_HOSTNAME = "node-1"
+        const val DEFAULT_NODE_HOSTNAME = "node-brush"
+        const val LEGACY_NODE_HOSTNAME = "node-1"
         private const val HEX_CHARS = "0123456789abcdef"
         private val HOSTNAME_REGEX = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
         private val secureRandom = SecureRandom()
@@ -97,6 +103,8 @@ data class McpFunnelConfig(
             if (uri.userInfo != null || uri.query != null || uri.fragment != null) return null
             val host = uri.host?.lowercase() ?: return null
             if (!host.endsWith(".ts.net") || host.length <= ".ts.net".length) return null
+            // Origin lama node-1 menunjuk node 9Router, bukan AI Brush — abaikan.
+            if (host.startsWith("$LEGACY_NODE_HOSTNAME.")) return null
             if (!host.matches(Regex("^[a-z0-9.-]+$")) || host.contains("..")) return null
             val path = uri.path.orEmpty()
             if (path.isNotEmpty() && path != "/") return null

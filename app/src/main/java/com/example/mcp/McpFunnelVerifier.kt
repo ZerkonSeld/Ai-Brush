@@ -60,7 +60,7 @@ object McpFunnelVerifier {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext McpFunnelVerifyState.Failed(
-                        "Endpoint /health merespons HTTP ${resp.code}. Pastikan Tailscale Funnel aktif & adb forward berjalan."
+                        "Endpoint /health merespons HTTP ${resp.code} — URL ini bukan node AI Brush (hostname bentrok dengan node lain?) atau Funnel belum aktif. Nyalakan Node & Funnel, lalu cek lagi."
                     )
                 }
                 val body = resp.body?.string().orEmpty()

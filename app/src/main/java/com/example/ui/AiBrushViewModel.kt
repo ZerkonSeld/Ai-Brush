@@ -353,7 +353,8 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
         }
         val emb = embeddedTailscale.state.value
         if (enabled) {
-            if (emb.hasDaemonBinary && (emb.hasSavedState || _uiState.value.tailscaleAuthKeyInput.isNotBlank())) {
+            if (emb.hasDaemonBinary) {
+                // Tanpa state/auth key pun jalan: URL login browser akan muncul di kartu Funnel.
                 startEmbeddedTailscaleFunnel()
             }
         } else if (emb.funnelActive || emb.phase == com.example.mcp.EmbeddedTailscalePhase.STARTING || emb.phase == com.example.mcp.EmbeddedTailscalePhase.CONNECTING) {
@@ -448,7 +449,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update {
                 it.copy(
                     tailscaleAuthKeyInput = "",
-                    feedbackMessage = "State Tailscale dihapus — Auth Key perlu dimasukkan lagi saat mulai."
+                    feedbackMessage = "State Tailscale dihapus — login lagi lewat Browser (atau Auth Key) saat mulai."
                 )
             }
         }

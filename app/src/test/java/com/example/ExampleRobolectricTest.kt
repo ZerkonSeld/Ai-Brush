@@ -572,9 +572,26 @@ class ExampleRobolectricTest {
             assertEquals("mcp-hp", com.example.mcp.McpFunnelConfig.sanitizeHostname("  MCP-HP  "))
             org.junit.Assert.assertNull(com.example.mcp.McpFunnelConfig.sanitizeHostname("node 1; rm -rf /"))
             org.junit.Assert.assertNull(com.example.mcp.McpFunnelConfig.sanitizeHostname("-bad"))
+            // Default lama node-1 bentrok dengan node 9Router: migrasi otomatis ke node-brush.
             val cmdCfg = com.example.mcp.McpFunnelConfig(enabled = true, nodeHostname = "node-1")
-            assertTrue(cmdCfg.buildFunnelCommands(20129).contains("TAILSCALE_HOSTNAME=node-1"))
-            assertTrue(cmdCfg.buildDirectAuthKeyCommand(20129).contains("--authkey=<key> --hostname=node-1"))
+            assertEquals("node-brush", cmdCfg.normalizedHostname)
+            assertTrue(cmdCfg.buildFunnelCommands(20129).contains("TAILSCALE_HOSTNAME=node-brush"))
+            assertTrue(cmdCfg.buildDirectAuthKeyCommand(20129).contains("--authkey=<key> --hostname=node-brush"))
+            assertEquals("node-brush", com.example.mcp.McpFunnelConfig().normalizedHostname)
+            // Origin lama node-1 (9Router) diabaikan; origin node-brush diterima.
+            assertEquals(null, com.example.mcp.McpFunnelConfig.normalizeTailscaleOrigin("https://node-1.tail1234.ts.net"))
+            assertEquals(
+                "https://node-brush.tail1234.ts.net",
+                com.example.mcp.McpFunnelConfig.normalizeTailscaleOrigin("https://node-brush.tail1234.ts.net")
+            )
+            // URL login browser ditangkap dari output CLI / AuthURL status.
+            assertEquals(
+                "https://login.tailscale.com/a/abc123XYZ_-",
+                com.example.mcp.EmbeddedTailscaleManager.extractLoginUrl(
+                    "To authenticate, visit:\n\thttps://login.tailscale.com/a/abc123XYZ_-\n"
+                )
+            )
+            assertEquals(null, com.example.mcp.EmbeddedTailscaleManager.extractLoginUrl("tidak ada url"))
         }
 
     @Test

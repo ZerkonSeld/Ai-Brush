@@ -41,13 +41,16 @@ data class EmbeddedTailscaleState(
     val funnelActive: Boolean = false,
     val funnelCapable: Boolean? = null,
     val statusMessage: String = "Menunggu pengecekan binary native...",
-    val lastLogSnippet: String? = null
+    val lastLogSnippet: String? = null,
+    /** URL login interaktif Tailscale (https://login.tailscale.com/a/...) bila menunggu login browser. */
+    val loginUrl: String? = null
 )
 
 data class EmbeddedNodeStatus(
     val backendState: String,
     val dnsName: String?,
-    val funnelCapable: Boolean?
+    val funnelCapable: Boolean?,
+    val authUrl: String? = null
 )
 
 data class TailscaleBinaryPair(
@@ -104,7 +107,7 @@ class EmbeddedTailscaleManager(
                 saved && !procAlive ->
                     "Binary siap · state login tersimpan di HP (ketuk Nyalakan tanpa Auth Key lagi)."
                 !procAlive ->
-                    "Binary siap · masukkan Auth Key sekali untuk membuat node baru."
+                    "Binary siap · ketuk Nyalakan lalu Login lewat Browser (atau masukkan Auth Key)."
                 else -> cur.statusMessage
             }
             cur.copy(
@@ -127,7 +130,7 @@ class EmbeddedTailscaleManager(
     ): Result<String> = withContext(Dispatchers.IO) {
         val safeHost = McpFunnelConfig.sanitizeHostname(hostname)
             ?: return@withContext Result.failure(
-                IllegalArgumentException("Hostname tidak valid. Gunakan huruf kecil, angka, atau tanda '-' (mis. node-1).")
+                IllegalArgumentException("Hostname tidak valid. Gunakan huruf kecil, angka, atau tanda '-' (mis. node-brush).")
             )
         if (mcpPort !in 1..65535) {
             return@withContext Result.failure(IllegalArgumentException("Port MCP tidak valid: $mcpPort"))
@@ -181,11 +184,8 @@ class EmbeddedTailscaleManager(
         val currentStatus = queryStatus(pair.cliFile)
         val alreadyRunning = currentStatus?.backendState == "Running"
         if (!alreadyRunning) {
-            if (trimmedKey.isEmpty() && !stateFile.exists()) {
-                val msg = "State login belum ada — masukkan Tailscale Auth Key sekali di awal."
-                _state.update { it.copy(phase = EmbeddedTailscalePhase.ERROR, statusMessage = msg) }
-                return@withContext Result.failure(IllegalArgumentException(msg))
-            }
+            // Tanpa auth key & tanpa state: login interaktif lewat browser.
+            // URL login ditangkap dari output CLI / LocalAPI AuthURL dan ditampilkan di UI.
             val loginRes = bringNodeUp(pair.cliFile, safeHost, trimmedKey.ifEmpty { null })
             if (loginRes.isFailure) {
                 val err = loginRes.exceptionOrNull()?.message ?: "Gagal login node '$safeHost'."
@@ -200,24 +200,29 @@ class EmbeddedTailscaleManager(
             }
         }
 
-        // Tunggu DNSName *.ts.net muncul (maks 25 detik)
+        // Tunggu DNSName *.ts.net muncul. Login browser butuh waktu manusia: maks 180 detik.
+        val waitAttempts = if (trimmedKey.isEmpty()) 180 else 25
         var readyStatus: EmbeddedNodeStatus? = null
-        for (attempt in 0 until 25) {
+        for (attempt in 0 until waitAttempts) {
             val st = queryStatus(pair.cliFile)
             if (st != null && st.backendState == "Running" && !st.dnsName.isNullOrBlank()) {
                 readyStatus = st
                 break
             }
-            if (st?.backendState == "NeedsLogin" && trimmedKey.isEmpty()) {
-                val msg = "Node membutuhkan login — masukkan Auth Key (atau periksa Key expiry di Tailscale Admin)."
+            if (st?.backendState == "NeedsLogin" || st?.backendState == "NeedsMachineAuth") {
+                val url = st.authUrl ?: _state.value.loginUrl
                 _state.update {
                     it.copy(
-                        phase = EmbeddedTailscalePhase.ERROR,
+                        phase = EmbeddedTailscalePhase.CONNECTING,
                         backendState = st.backendState,
-                        statusMessage = msg
+                        loginUrl = url,
+                        statusMessage = if (url != null) {
+                            "Menunggu login — ketuk tombol Login lewat Browser, setujui node '$safeHost', lalu kembali ke sini."
+                        } else {
+                            "Menunggu URL login Tailscale muncul..."
+                        }
                     )
                 }
-                return@withContext Result.failure(IllegalStateException(msg))
             }
             delay(1000)
         }
@@ -269,6 +274,7 @@ class EmbeddedTailscaleManager(
                 funnelUrl = origin,
                 funnelActive = true,
                 funnelCapable = finalStatus.funnelCapable ?: true,
+                loginUrl = null,
                 statusMessage = "Funnel aktif di $origin/mcp -> 127.0.0.1:$mcpPort",
                 lastLogSnippet = readTailLogSnippet()
             )
@@ -301,6 +307,7 @@ class EmbeddedTailscaleManager(
             it.copy(
                 phase = if (it.hasDaemonBinary) EmbeddedTailscalePhase.STOPPED else EmbeddedTailscalePhase.UNAVAILABLE,
                 funnelActive = false,
+                loginUrl = null,
                 statusMessage = if (it.hasDaemonBinary) "Node Funnel dihentikan (state login tetap tersimpan)." else it.statusMessage
             )
         }
@@ -394,7 +401,14 @@ class EmbeddedTailscaleManager(
                     }
                 }
                 val args = buildUpArgs(cliBin, socketFile, hostname, tempKeyFile)
-                return runCli(args, timeoutSec = 45).toUnit()
+                return if (authKey.isNullOrBlank()) {
+                    // Login browser: `tailscale up` mencetak URL login lalu menunggu
+                    // sampai pengguna menyetujui di browser. Baca output per baris,
+                    // tampilkan URL-nya di UI, tunggu maks 300 detik.
+                    runCliStreamingLogin(args, timeoutSec = 300)
+                } else {
+                    runCli(args, timeoutSec = 45).toUnit()
+                }
             } finally {
                 tempKeyFile?.let { f ->
                     if (f.exists()) {
@@ -421,6 +435,10 @@ class EmbeddedTailscaleManager(
             }
         }.toString()
         val resp = callLocalApi("POST", "/localapi/v0/start", body)
+        if (authKey.isNullOrBlank() && resp.isSuccess) {
+            // Minta daemon memulai login interaktif; URL-nya muncul sebagai AuthURL di status.
+            callLocalApi("POST", "/localapi/v0/login-interactive", null)
+        }
         return if (resp.isFailure) {
             Result.failure(resp.exceptionOrNull() ?: IllegalStateException("LocalAPI /start gagal"))
         } else {
@@ -479,6 +497,59 @@ class EmbeddedTailscaleManager(
 
     private fun <T> Result<T>.toUnit(): Result<Unit> =
         fold(onSuccess = { Result.success(Unit) }, onFailure = { Result.failure(it) })
+
+    /**
+     * Jalankan `tailscale up` tanpa auth key: tangkap URL login dari output,
+     * publikasikan ke state agar UI menampilkan tombol Login lewat Browser,
+     * lalu tunggu proses selesai (login disetujui) sampai timeout.
+     */
+    private fun runCliStreamingLogin(args: List<String>, timeoutSec: Long): Result<Unit> {
+        val bin = File(args.first())
+        if (!bin.canExecute()) bin.setExecutable(true, true)
+        return try {
+            val pb = ProcessBuilder(args).redirectErrorStream(true)
+            pb.environment()["HOME"] = stateDir.absolutePath
+            pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
+            val proc = pb.start()
+            val output = StringBuilder()
+            val reader = Thread {
+                try {
+                    proc.inputStream.bufferedReader().forEachLine { line ->
+                        synchronized(output) { output.appendLine(line) }
+                        extractLoginUrl(line)?.let { url ->
+                            _state.update {
+                                it.copy(
+                                    phase = EmbeddedTailscalePhase.CONNECTING,
+                                    loginUrl = url,
+                                    statusMessage = "Menunggu login — ketuk tombol Login lewat Browser, setujui node, lalu kembali ke sini."
+                                )
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            reader.isDaemon = true
+            reader.start()
+            val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return Result.failure(
+                    IllegalStateException("Login browser belum selesai dalam $timeoutSec detik. Ketuk Nyalakan lagi untuk URL login baru.")
+                )
+            }
+            reader.join(2000)
+            val cleanOut = redactSecrets(synchronized(output) { output.toString() }.trim())
+            if (proc.exitValue() == 0) {
+                _state.update { it.copy(loginUrl = null) }
+                Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException("${bin.name} exit ${proc.exitValue()}: $cleanOut"))
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Gagal menjalankan login browser: ${e.message}"))
+        }
+    }
 
     private fun runCli(args: List<String>, timeoutSec: Long): Result<String> {
         val bin = File(args.first())
@@ -689,12 +760,19 @@ class EmbeddedTailscaleManager(
                 EmbeddedNodeStatus(
                     backendState = backend,
                     dnsName = dns,
-                    funnelCapable = if (capKnown) hasFunnelCap else null
+                    funnelCapable = if (capKnown) hasFunnelCap else null,
+                    authUrl = extractLoginUrl(root.optString("AuthURL", ""))
                 )
             } catch (_: Exception) {
                 null
             }
         }
+
+        private val LOGIN_URL_REGEX = Regex("https://login\\.tailscale\\.com/a/[A-Za-z0-9_-]+")
+
+        /** Ambil URL login interaktif Tailscale dari teks output/status, atau null. */
+        fun extractLoginUrl(text: String): String? =
+            LOGIN_URL_REGEX.find(text)?.value
 
         fun redactSecrets(text: String): String =
             text
