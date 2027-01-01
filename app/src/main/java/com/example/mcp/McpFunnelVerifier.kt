@@ -30,9 +30,9 @@ sealed class McpFunnelVerifyState {
 object McpFunnelVerifier {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val defaultClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .writeTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
@@ -55,9 +55,15 @@ object McpFunnelVerifier {
         val healthUrl = "$origin/health"
         val mcpUrl = "$origin/mcp"
 
+        // Funnel baru aktif bisa lambat di permintaan pertama (pemanasan ingress/DERP
+        // teramati 16-25 detik, lalu ~1 detik). Timeout 30 detik + satu retry agar
+        // cek tidak gagal palsu padahal funnel sebenarnya jalan.
         val healthCheck = try {
             val req = Request.Builder().url(healthUrl).get().build()
-            client.newCall(req).execute().use { resp ->
+            val call = runCatching { client.newCall(req).execute() }
+                .recoverCatching { client.newCall(req).execute() }
+                .getOrThrow()
+            call.use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext McpFunnelVerifyState.Failed(
                         "Endpoint /health merespons HTTP ${resp.code} — URL ini bukan node AI Brush (hostname bentrok dengan node lain?) atau Funnel belum aktif. Nyalakan Node & Funnel, lalu cek lagi."
