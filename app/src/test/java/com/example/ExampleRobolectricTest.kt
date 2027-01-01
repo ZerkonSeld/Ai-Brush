@@ -617,7 +617,7 @@ class ExampleRobolectricTest {
         assertEquals("http://127.0.0.1:20129", proxyUrl)
         assertTrue(serveJson.getJSONObject("AllowFunnel").getBoolean("node-1.tail1234.ts.net:443"))
 
-        // 4. Status JSON & cap funnel detection (present vs absent)
+        // 4. Status JSON & cap funnel detection (Capabilities, CapMap v1.78+, unknown null, dan absent)
         val stOk = com.example.mcp.EmbeddedTailscaleManager.parseStatusJson(
             """{"BackendState":"Running","Self":{"DNSName":"node-1.tail1234.ts.net.","Capabilities":["https://tailscale.com/cap/funnel"]}}"""
         )
@@ -625,8 +625,18 @@ class ExampleRobolectricTest {
         assertEquals("node-1.tail1234.ts.net", stOk?.dnsName)
         assertEquals(true, stOk?.funnelCapable)
 
-        val stNoCap = com.example.mcp.EmbeddedTailscaleManager.parseStatusJson(
+        val stCapMap = com.example.mcp.EmbeddedTailscaleManager.parseStatusJson(
+            """{"BackendState":"Running","Self":{"DNSName":"node-1.tail1234.ts.net.","Capabilities":null,"CapMap":{"https://tailscale.com/cap/funnel":[null]}}}"""
+        )
+        assertEquals(true, stCapMap?.funnelCapable)
+
+        val stUnknownEmpty = com.example.mcp.EmbeddedTailscaleManager.parseStatusJson(
             """{"BackendState":"Running","Self":{"DNSName":"node-1.tail1234.ts.net.","Capabilities":[]}}"""
+        )
+        org.junit.Assert.assertNull(stUnknownEmpty?.funnelCapable)
+
+        val stNoCap = com.example.mcp.EmbeddedTailscaleManager.parseStatusJson(
+            """{"BackendState":"Running","Self":{"DNSName":"node-1.tail1234.ts.net.","Capabilities":["https://tailscale.com/cap/https"]}}"""
         )
         assertEquals(false, stNoCap?.funnelCapable)
 

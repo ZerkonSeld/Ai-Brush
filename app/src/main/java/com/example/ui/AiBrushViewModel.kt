@@ -342,7 +342,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
         val restarted = ExecutionBus.restartMcpServerIfRunning()
         val msg = when {
             restarted.isFailure -> "Gagal restart MCP: ${restarted.exceptionOrNull()?.message}"
-            enabled -> "Mode Tailscale Funnel AKTIF — Bearer token wajib & otomatis dibuat."
+            enabled -> "Mode Tailscale Funnel AKTIF — siap menyalakan node otomatis di HP."
             else -> "Mode Tailscale Funnel DIMATIKAN (hanya loopback lokal 127.0.0.1)."
         }
         _uiState.update {
@@ -350,6 +350,14 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
                 feedbackMessage = msg,
                 funnelVerifyState = com.example.mcp.McpFunnelVerifyState.Idle
             )
+        }
+        val emb = embeddedTailscale.state.value
+        if (enabled) {
+            if (emb.hasDaemonBinary && (emb.hasSavedState || _uiState.value.tailscaleAuthKeyInput.isNotBlank())) {
+                startEmbeddedTailscaleFunnel()
+            }
+        } else if (emb.funnelActive || emb.phase == com.example.mcp.EmbeddedTailscalePhase.STARTING || emb.phase == com.example.mcp.EmbeddedTailscalePhase.CONNECTING) {
+            viewModelScope.launch { embeddedTailscale.stopNodeAndFunnel() }
         }
     }
 

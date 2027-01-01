@@ -565,6 +565,7 @@ private fun McpAndFloatingBrushCard(
     val context = LocalContext.current
     val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
     var showToken by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var showManualOptions by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
     fun copyText(label: String, text: String) {
         val clip = android.content.ClipData.newPlainText(label, text)
@@ -637,27 +638,6 @@ private fun McpAndFloatingBrushCard(
                 }
             }
 
-            if (mcpState.isRunning && !funnelConfig.enabled) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "PC: adb forward tcp:${mcpState.port} tcp:${mcpState.port}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedButton(
-                        onClick = { copyText("MCP URL", mcpState.endpointUrl) },
-                        modifier = Modifier.testTag("copy_mcp_url_button")
-                    ) {
-                        Text("Salin URL")
-                    }
-                }
-            }
-
             // Pemisah Mode Eksternal Tailscale Funnel
             androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
@@ -670,9 +650,9 @@ private fun McpAndFloatingBrushCard(
                     Text("Akses Luar · Tailscale Funnel", style = MaterialTheme.typography.labelLarge)
                     Text(
                         text = if (funnelConfig.enabled) {
-                            "Aktif: Bearer token wajib, origin dikunci ke *.ts.net."
+                            "Otomatis langsung di HP · token & URL diatur otomatis."
                         } else {
-                            "Aktifkan agar MCP bisa diakses lewat URL HTTPS Tailscale Funnel."
+                            "Aktifkan agar MCP langsung online lewat URL HTTPS *.ts.net."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (funnelConfig.enabled) HonestAmber else MaterialTheme.colorScheme.onSurfaceVariant
@@ -706,11 +686,6 @@ private fun McpAndFloatingBrushCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            text = "Token luar otomatis diabaikan demi keamanan (tetap pakai token acak HP ini).",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = onAcceptPendingFunnelUrl,
@@ -729,61 +704,26 @@ private fun McpAndFloatingBrushCard(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        val intent = Intent(
-                            Intent.ACTION_VIEW,
-                            Uri.parse("https://login.tailscale.com/admin/machines")
-                        )
-                        context.startActivity(intent)
-                    },
-                    modifier = Modifier.testTag("open_tailscale_login_button")
-                ) {
-                    Text("Buka Admin Tailscale")
-                }
-                if (funnelConfig.enabled) {
-                    FilledTonalButton(
-                        onClick = onVerifyFunnel,
-                        enabled = funnelConfig.isReadyForExternal &&
-                            funnelVerifyState !is com.example.mcp.McpFunnelVerifyState.Checking,
-                        modifier = Modifier.testTag("verify_funnel_button")
-                    ) {
-                        if (funnelVerifyState is com.example.mcp.McpFunnelVerifyState.Checking) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Mengecek...")
-                        } else {
-                            Text("Cek Funnel & Tools")
-                        }
-                    }
-                }
-            }
-
             if (funnelConfig.enabled) {
                 val hostValid = funnelConfig.nodeHostname.isBlank() ||
                     com.example.mcp.McpFunnelConfig.sanitizeHostname(funnelConfig.nodeHostname) != null
+                val emb = embeddedTailscaleState
+                val embBusy = emb.phase == com.example.mcp.EmbeddedTailscalePhase.STARTING ||
+                    emb.phase == com.example.mcp.EmbeddedTailscalePhase.CONNECTING
+
                 OutlinedTextField(
                     value = funnelConfig.nodeHostname,
                     onValueChange = onFunnelHostnameChange,
-                    label = { Text("Hostname Node (anonim, tanpa merk HP)") },
+                    label = { Text("Hostname Node (default: node-1)") },
                     placeholder = { Text("node-1") },
                     singleLine = true,
                     isError = !hostValid,
                     supportingText = {
                         Text(
                             if (!hostValid) {
-                                "Gunakan huruf kecil, angka, atau '-' saja (contoh: node-1, mcp)."
+                                "Gunakan huruf kecil, angka, atau '-' saja (contoh: node-1)."
                             } else {
-                                "Link terbentuk: https://${funnelConfig.normalizedHostname}.<tailnet>.ts.net/mcp"
+                                "Link target: https://${funnelConfig.normalizedHostname}.<tailnet>.ts.net/mcp"
                             }
                         )
                     },
@@ -792,10 +732,7 @@ private fun McpAndFloatingBrushCard(
                         .testTag("funnel_hostname_input")
                 )
 
-                // Panel Daemon Tailscale Tertanam (di dalam APK, gaya 9Router)
-                val emb = embeddedTailscaleState
-                val embBusy = emb.phase == com.example.mcp.EmbeddedTailscalePhase.STARTING ||
-                    emb.phase == com.example.mcp.EmbeddedTailscalePhase.CONNECTING
+                // Kartu Utama Otomatis: Daemon Tailscale di APK (1-Tap)
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
                     border = BorderStroke(
@@ -806,11 +743,11 @@ private fun McpAndFloatingBrushCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(10.dp),
+                        modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Daemon Tailscale di APK · ${emb.phase.label}",
+                            text = "Node & Funnel Otomatis · ${emb.phase.label}",
                             style = MaterialTheme.typography.labelLarge,
                             color = if (emb.funnelActive) VerifiedGreen else MaterialTheme.colorScheme.onSurface
                         )
@@ -820,36 +757,39 @@ private fun McpAndFloatingBrushCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        OutlinedTextField(
-                            value = authKeyInput,
-                            onValueChange = onAuthKeyInputChange,
-                            label = {
-                                Text(
-                                    if (emb.hasSavedState) {
-                                        "Tailscale Auth Key (opsional, state login sudah tersimpan)"
-                                    } else {
-                                        "Tailscale Auth Key (tskey-auth-... · sekali saja)"
-                                    }
-                                )
-                            },
-                            placeholder = { Text("tskey-auth-...") },
-                            singleLine = true,
-                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("tailscale_authkey_input")
-                        )
+                        if (!emb.hasSavedState || authKeyInput.isNotEmpty()) {
+                            OutlinedTextField(
+                                value = authKeyInput,
+                                onValueChange = onAuthKeyInputChange,
+                                label = {
+                                    Text(
+                                        if (emb.hasSavedState) {
+                                            "Auth Key Baru (opsional)"
+                                        } else {
+                                            "Tailscale Auth Key (sekali saja: tskey-auth-...)"
+                                        }
+                                    )
+                                },
+                                placeholder = { Text("tskey-auth-...") },
+                                singleLine = true,
+                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tailscale_authkey_input")
+                            )
+                        }
 
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             if (emb.funnelActive || embBusy) {
                                 OutlinedButton(
                                     onClick = onStopEmbeddedFunnel,
-                                    modifier = Modifier.testTag("stop_embedded_funnel_button")
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("stop_embedded_funnel_button")
                                 ) {
                                     Text(if (embBusy) "Batalkan" else "Matikan Node")
                                 }
@@ -857,98 +797,83 @@ private fun McpAndFloatingBrushCard(
                                 Button(
                                     onClick = onStartEmbeddedFunnel,
                                     enabled = emb.hasDaemonBinary,
-                                    modifier = Modifier.testTag("start_embedded_funnel_button")
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("start_embedded_funnel_button")
                                 ) {
                                     Text("Nyalakan Node & Funnel di HP")
                                 }
                             }
-                            if (emb.hasSavedState) {
+                            if (emb.hasSavedState && !embBusy) {
                                 OutlinedButton(
                                     onClick = onResetEmbeddedState,
-                                    modifier = Modifier.testTag("reset_embedded_state_button")
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("reset_embedded_state_button")
                                 ) {
-                                    Text("Reset State")
+                                    Text("Reset")
                                 }
                             }
                         }
 
-                        if (!emb.lastLogSnippet.isNullOrBlank()) {
+                        if (!emb.lastLogSnippet.isNullOrBlank() && emb.phase == com.example.mcp.EmbeddedTailscalePhase.ERROR) {
                             Text(
                                 text = emb.lastLogSnippet,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.error
                             )
                         }
                     }
                 }
 
-                val urlValid = funnelConfig.publicBaseUrl.isBlank() || funnelConfig.normalizedOrigin != null
-                OutlinedTextField(
-                    value = funnelConfig.publicBaseUrl,
-                    onValueChange = onFunnelUrlChange,
-                    label = { Text("URL Tailscale Funnel (HTTPS)") },
-                    placeholder = { Text("https://${funnelConfig.normalizedHostname}.tailxxxx.ts.net") },
-                    singleLine = true,
-                    isError = !urlValid,
-                    supportingText = {
-                        Text(
-                            if (!urlValid) {
-                                "Gunakan HTTPS murni dengan domain *.ts.net (tanpa query/path tambahan)."
-                            } else {
-                                "Endpoint: ${funnelConfig.publicEndpointUrl ?: "menunggu URL Funnel"}"
-                            }
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("funnel_url_input")
-                )
-
-                val maskedToken = if (funnelConfig.authToken.isBlank()) {
-                    "(belum ada)"
-                } else if (showToken) {
-                    funnelConfig.authToken
-                } else {
-                    "•".repeat(12) + funnelConfig.authToken.takeLast(6)
-                }
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                // Hasil Otomatis Siap Pakai (Endpoint + Salin Config JSON + Cek Koneksi)
+                if (funnelConfig.isReadyForExternal) {
+                    Surface(
+                        color = VerifiedGreen.copy(alpha = 0.1f),
+                        border = BorderStroke(1.dp, VerifiedGreen.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "Bearer Token (wajib): $maskedToken",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = { showToken = !showToken },
-                                modifier = Modifier.testTag("toggle_mcp_token_visibility_button")
+                            Text(
+                                text = "Endpoint Siap: ${funnelConfig.publicEndpointUrl}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(if (showToken) "Sembunyi" else "Lihat")
-                            }
-                            OutlinedButton(
-                                onClick = { copyText("MCP Bearer Token", funnelConfig.authToken) },
-                                enabled = funnelConfig.isTokenStrong,
-                                modifier = Modifier.testTag("copy_mcp_token_button")
-                            ) {
-                                Text("Salin Token")
-                            }
-                            OutlinedButton(
-                                onClick = onRotateMcpToken,
-                                modifier = Modifier.testTag("rotate_mcp_token_button")
-                            ) {
-                                Text("Acak Baru")
+                                Button(
+                                    onClick = {
+                                        funnelConfig.buildClientConfigJson()?.let { copyText("MCP Config JSON", it) }
+                                    },
+                                    modifier = Modifier.testTag("copy_mcp_json_config_button")
+                                ) {
+                                    Text("Salin Config JSON")
+                                }
+                                FilledTonalButton(
+                                    onClick = onVerifyFunnel,
+                                    enabled = funnelVerifyState !is com.example.mcp.McpFunnelVerifyState.Checking,
+                                    modifier = Modifier.testTag("verify_funnel_button")
+                                ) {
+                                    if (funnelVerifyState is com.example.mcp.McpFunnelVerifyState.Checking) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Mengecek...")
+                                    } else {
+                                        Text("Cek Funnel & Tools")
+                                    }
+                                }
                             }
                         }
                     }
@@ -956,28 +881,11 @@ private fun McpAndFloatingBrushCard(
 
                 when (funnelVerifyState) {
                     is com.example.mcp.McpFunnelVerifyState.Verified -> {
-                        Surface(
-                            color = VerifiedGreen.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, VerifiedGreen.copy(alpha = 0.6f)),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "Live OK · ${funnelVerifyState.toolNames.size} tool MCP siap",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = VerifiedGreen
-                                )
-                                Text(
-                                    text = funnelVerifyState.toolNames.joinToString(", "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
+                        Text(
+                            text = "Live OK · ${funnelVerifyState.toolNames.size} tool MCP siap (${funnelVerifyState.toolNames.joinToString(", ")})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VerifiedGreen
+                        )
                     }
                     is com.example.mcp.McpFunnelVerifyState.Failed -> {
                         Text(
@@ -989,53 +897,125 @@ private fun McpAndFloatingBrushCard(
                     else -> Unit
                 }
 
-                val funnelCmd = funnelConfig.buildFunnelCommands(mcpState.port)
-                val directCmd = funnelConfig.buildDirectAuthKeyCommand(mcpState.port)
-                Text(
-                    text = "Node otomatis dengan Auth Key (key tetap di env, tidak disimpan di APK/git):\n$funnelCmd\n\nAtau perintah langsung:\n$directCmd",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
+                // Opsi Manual / Token / Termux dilipat rapi secara default
+                OutlinedButton(
+                    onClick = { showManualOptions = !showManualOptions },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .testTag("toggle_manual_funnel_options_button")
                 ) {
-                    OutlinedButton(
-                        onClick = { copyText("Perintah Tailscale Auth Key", funnelCmd) },
-                        modifier = Modifier.testTag("copy_funnel_cmd_button")
-                    ) {
-                        Text("Salin Skrip")
-                    }
-                    OutlinedButton(
-                        onClick = { copyText("Perintah Direct Auth Key", directCmd) },
-                        modifier = Modifier.testTag("copy_funnel_direct_cmd_button")
-                    ) {
-                        Text("Salin Direct")
-                    }
-                    OutlinedButton(
-                        onClick = { copyText("Matikan Tailscale Funnel", funnelConfig.buildDisableCommand()) },
-                        modifier = Modifier.testTag("copy_funnel_off_cmd_button")
-                    ) {
-                        Text("Cmd Matikan")
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            funnelConfig.buildClientConfigJson()?.let { copyText("MCP Config JSON", it) }
-                        },
-                        enabled = funnelConfig.isReadyForExternal,
-                        modifier = Modifier.testTag("copy_mcp_json_config_button")
-                    ) {
-                        Text("Salin Config JSON")
-                    }
+                    Text(if (showManualOptions) "Tutup Opsi Manual & Token" else "Opsi Manual & Token (Lanjutan)")
                 }
 
-                Text(
-                    text = "Checklist Admin Tailscale: (1) Settings → Keys → Generate auth key (Reusable + Pre-approved). (2) ACL nodeAttrs cap 'funnel' + HTTPS Certificates aktif. (3) Machines → ${funnelConfig.normalizedHostname} → matikan Key expiry. (4) Restart berikutnya otomatis konek tanpa auth key lagi.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = HonestAmber
-                )
+                if (showManualOptions) {
+                    val urlValid = funnelConfig.publicBaseUrl.isBlank() || funnelConfig.normalizedOrigin != null
+                    OutlinedTextField(
+                        value = funnelConfig.publicBaseUrl,
+                        onValueChange = onFunnelUrlChange,
+                        label = { Text("URL Tailscale Funnel (HTTPS Manual)") },
+                        placeholder = { Text("https://${funnelConfig.normalizedHostname}.tailxxxx.ts.net") },
+                        singleLine = true,
+                        isError = !urlValid,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("funnel_url_input")
+                    )
+
+                    val maskedToken = if (funnelConfig.authToken.isBlank()) {
+                        "(belum ada)"
+                    } else if (showToken) {
+                        funnelConfig.authToken
+                    } else {
+                        "•".repeat(12) + funnelConfig.authToken.takeLast(6)
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Bearer Token: $maskedToken",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showToken = !showToken },
+                                    modifier = Modifier.testTag("toggle_mcp_token_visibility_button")
+                                ) {
+                                    Text(if (showToken) "Sembunyi" else "Lihat")
+                                }
+                                OutlinedButton(
+                                    onClick = { copyText("MCP Bearer Token", funnelConfig.authToken) },
+                                    enabled = funnelConfig.isTokenStrong,
+                                    modifier = Modifier.testTag("copy_mcp_token_button")
+                                ) {
+                                    Text("Salin Token")
+                                }
+                                OutlinedButton(
+                                    onClick = onRotateMcpToken,
+                                    modifier = Modifier.testTag("rotate_mcp_token_button")
+                                ) {
+                                    Text("Acak Baru")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("https://login.tailscale.com/admin/machines")
+                                        )
+                                        context.startActivity(intent)
+                                    },
+                                    modifier = Modifier.testTag("open_tailscale_login_button")
+                                ) {
+                                    Text("Admin Tailscale")
+                                }
+                            }
+                        }
+                    }
+
+                    val funnelCmd = funnelConfig.buildFunnelCommands(mcpState.port)
+                    val directCmd = funnelConfig.buildDirectAuthKeyCommand(mcpState.port)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { copyText("Perintah Tailscale Auth Key", funnelCmd) },
+                            modifier = Modifier.testTag("copy_funnel_cmd_button")
+                        ) {
+                            Text("Salin Skrip PC")
+                        }
+                        OutlinedButton(
+                            onClick = { copyText("Perintah Direct Auth Key", directCmd) },
+                            modifier = Modifier.testTag("copy_funnel_direct_cmd_button")
+                        ) {
+                            Text("Salin Direct")
+                        }
+                        OutlinedButton(
+                            onClick = { copyText("Matikan Tailscale Funnel", funnelConfig.buildDisableCommand()) },
+                            modifier = Modifier.testTag("copy_funnel_off_cmd_button")
+                        ) {
+                            Text("Cmd Matikan")
+                        }
+                    }
+                    Text(
+                        text = "Syarat Admin Tailscale sekali saja: (1) Auth Key Reusable + Pre-approved, (2) ACL nodeAttrs cap 'funnel' + HTTPS Certificates aktif, (3) Matikan Key expiry pada node.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             if (!mcpState.lastError.isNullOrBlank()) {

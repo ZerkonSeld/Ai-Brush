@@ -237,21 +237,13 @@ class EmbeddedTailscaleManager(
             return@withContext Result.failure(IllegalStateException(err))
         }
 
-        if (finalStatus.funnelCapable == false) {
-            val err = "Capability Funnel belum aktif pada ACL Tailscale (nodeAttrs cap 'funnel' kosong/null)."
-            _state.update {
-                it.copy(
-                    phase = EmbeddedTailscalePhase.ERROR,
-                    backendState = finalStatus.backendState,
-                    dnsName = dns,
-                    funnelCapable = false,
-                    statusMessage = err
-                )
-            }
-            return@withContext Result.failure(IllegalStateException(err))
+        // Jangan langsung menyerah bila status awal belum mencantumkan capability (sering null/delay di v1.78+);
+        // tetap coba aktifkan Funnel dan beri jeda singkat bila netmap baru sinkron.
+        var funnelRes = enableFunnelProxy(pair.cliFile, dns, mcpPort)
+        if (funnelRes.isFailure) {
+            delay(2000)
+            funnelRes = enableFunnelProxy(pair.cliFile, dns, mcpPort)
         }
-
-        val funnelRes = enableFunnelProxy(pair.cliFile, dns, mcpPort)
         if (funnelRes.isFailure) {
             val err = funnelRes.exceptionOrNull()?.message ?: "Gagal mengaktifkan Tailscale Funnel ke port $mcpPort."
             _state.update {
@@ -345,6 +337,7 @@ class EmbeddedTailscaleManager(
             env["TMPDIR"] = context.cacheDir.absolutePath
             env["XDG_STATE_HOME"] = stateDir.absolutePath
             env["XDG_CONFIG_HOME"] = stateDir.absolutePath
+            env["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
             env["TS_NO_LOGS_NO_SUPPORT"] = "true"
 
             val proc = pb.start()
@@ -454,20 +447,24 @@ class EmbeddedTailscaleManager(
     }
 
     private fun enableFunnelProxy(cliBin: File?, dnsName: String, mcpPort: Int): Result<Unit> {
+        var cliErr: Throwable? = null
         if (cliBin != null && cliBin.exists()) {
             val args = buildFunnelArgs(cliBin, socketFile, mcpPort)
-            return runCli(args, timeoutSec = 25).toUnit()
+            val cliRes = runCli(args, timeoutSec = 25)
+            if (cliRes.isSuccess) return Result.success(Unit)
+            cliErr = cliRes.exceptionOrNull()
         }
         val serveBody = buildLocalApiServeConfigJson(dnsName, mcpPort, enableFunnel = true)
         val resp = callLocalApi("POST", "/localapi/v0/serve-config", serveBody)
         return if (resp.isFailure) {
-            Result.failure(resp.exceptionOrNull() ?: IllegalStateException("LocalAPI serve-config gagal"))
+            Result.failure(cliErr ?: resp.exceptionOrNull() ?: IllegalStateException("LocalAPI serve-config gagal"))
         } else {
             val (code, text) = resp.getOrThrow()
             if (code in 200..299) {
                 Result.success(Unit)
             } else {
-                Result.failure(IllegalStateException("LocalAPI serve-config HTTP $code: ${redactSecrets(text)}"))
+                val baseMsg = cliErr?.message?.let { "$it | " }.orEmpty()
+                Result.failure(IllegalStateException("${baseMsg}LocalAPI serve-config HTTP $code: ${redactSecrets(text)}"))
             }
         }
     }
@@ -668,8 +665,9 @@ class EmbeddedTailscaleManager(
                 val self = root.optJSONObject("Self")
                 val rawDns = self?.optString("DNSName", "").orEmpty().trim().trimEnd('.').lowercase()
                 val dns = rawDns.takeIf { it.endsWith(".ts.net") && it.length > ".ts.net".length && !it.contains("..") }
+
                 val caps = self?.optJSONArray("Capabilities")
-                val capKnown = caps != null
+                val capMap = self?.optJSONObject("CapMap")
                 var hasFunnelCap = false
                 if (caps != null) {
                     for (i in 0 until caps.length()) {
@@ -680,6 +678,14 @@ class EmbeddedTailscaleManager(
                         }
                     }
                 }
+                if (!hasFunnelCap && capMap != null) {
+                    hasFunnelCap = capMap.has("https://tailscale.com/cap/funnel") || capMap.has("funnel")
+                }
+
+                // Di Tailscale v1.78+, Capabilities bisa kosong/null sementara CapMap berisi capability aktif.
+                val capKnown = hasFunnelCap ||
+                    (caps != null && caps.length() > 0 && capMap == null) ||
+                    (capMap != null && capMap.length() > 0)
                 EmbeddedNodeStatus(
                     backendState = backend,
                     dnsName = dns,
