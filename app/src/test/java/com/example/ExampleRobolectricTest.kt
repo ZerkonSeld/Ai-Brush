@@ -1599,7 +1599,7 @@ class ExampleRobolectricTest {
         assertEquals(sat, svPt.x, 0.01f)
         assertEquals(1f - value, svPt.y, 0.01f)
         assertTrue(math.isCloseEnough(rgb, rgb))
-        assertTrue(!math.isCloseEnough(rgb, math.Rgb(0, 0, 255)))
+        assertTrue(!math.isCloseEnough(rgb, com.example.composition.ColorPickerMath.Rgb(0, 0, 255)))
 
         val tools = engine.handleJsonRpc(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
