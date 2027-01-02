@@ -843,6 +843,7 @@ class McpBridgeEngine(
                 .put("hint", if (c.calibrated) JSONObject.NULL else c.hint)
         })
         val payload = JSONObject()
+            .put("mcpIndicator", host.getMcpIndicator())
             .put("foregroundPackage", host.getForegroundPackage() ?: JSONObject.NULL)
             .put("orientation", host.getOrientation())
             .put("profileStatus", profileStatus)

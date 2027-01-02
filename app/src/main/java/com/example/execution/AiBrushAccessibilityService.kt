@@ -714,6 +714,7 @@ class AiBrushAccessibilityService : AccessibilityService() {
             val screenH = metrics.heightPixels.toFloat().coerceAtLeast(1f)
             val durationScale = plan.budgetMode.gestureDurationScale
             val total = strokes.size
+            val startPackage = ExecutionBus.foregroundPackage
 
             val satisfiedRegions = mutableSetOf<String>()
             var lastRegionId: String? = null
@@ -729,7 +730,28 @@ class AiBrushAccessibilityService : AccessibilityService() {
                 if (!isActive || stopped) break
                 while (canvasOccluded(canvas) && isActive && !stopped) {
                     updatePill("Jeda · jendela di atas canvas", idx, total, isPaused = true)
+                    ExecutionBus.updateStatus(
+                        ExecutionStatus(
+                            phase = stroke.phase, completedStrokes = idx, totalStrokes = total,
+                            isRunning = true, isPaused = true,
+                            statusMessage = "Jeda: jendela melayang di atas canvas (privasi screenshot)."
+                        )
+                    )
                     delay(300)
+                }
+                if (!isActive || stopped) break
+                while (IdlePolicy.shouldPauseForAppChange(startPackage, ExecutionBus.foregroundPackage)
+                    && isActive && !stopped
+                ) {
+                    updatePill("Jeda · aplikasi berubah", idx, total, isPaused = true)
+                    ExecutionBus.updateStatus(
+                        ExecutionStatus(
+                            phase = stroke.phase, completedStrokes = idx, totalStrokes = total,
+                            isRunning = true, isPaused = true,
+                            statusMessage = "Jeda: aplikasi foreground berubah dari $startPackage. Kembali ke aplikasi target untuk lanjut, atau Stop."
+                        )
+                    )
+                    delay(400)
                 }
                 if (!isActive || stopped) break
 

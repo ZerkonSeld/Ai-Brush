@@ -1782,4 +1782,28 @@ class ExampleRobolectricTest {
         assertTrue("nearResp=$nearResp", nearResp.contains("Monster"))
         assertTrue("nearResp=$nearResp", nearResp.contains("matchSimilarity"))
     }
+
+    @Test
+    fun `fase5 idle auto off jeda aplikasi berubah indikator`() {
+        val policy = com.example.execution.IdlePolicy
+        val now = 10_000_000L
+        assertTrue(policy.shouldAutoOff(true, true, now - policy.IDLE_OFF_MS, now))
+        assertTrue(!policy.shouldAutoOff(true, true, now - 60_000, now))
+        assertTrue(!policy.shouldAutoOff(true, false, now - policy.IDLE_OFF_MS * 2, now))
+        assertTrue(!policy.shouldAutoOff(false, true, now - policy.IDLE_OFF_MS * 2, now))
+        assertTrue(policy.shouldPauseForAppChange("com.roblox.client", "com.whatsapp"))
+        assertTrue(!policy.shouldPauseForAppChange("com.roblox.client", "com.roblox.client"))
+        assertTrue(!policy.shouldPauseForAppChange(null, "com.whatsapp"))
+        // WindowOcclusion: jendela pihak ketiga di atas canvas = occluded,
+        // jendela aplikasi target sendiri tidak.
+        val canvas = NormalizedRect(0.1f, 0.1f, 0.9f, 0.9f)
+        val target = com.example.execution.ScreenWindow(
+            0f, 0f, 1f, 1f, isApplication = true, isOwnPackage = false, isOverlayType = false
+        )
+        val floating = com.example.execution.ScreenWindow(
+            0.3f, 0.3f, 0.7f, 0.7f, isApplication = false, isOwnPackage = false, isOverlayType = true
+        )
+        assertTrue(com.example.execution.WindowOcclusion.occludesCanvas(listOf(target, floating), canvas))
+        assertTrue(!com.example.execution.WindowOcclusion.occludesCanvas(listOf(target), canvas))
+    }
 }

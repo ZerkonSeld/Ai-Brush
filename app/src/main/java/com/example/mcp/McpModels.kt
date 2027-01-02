@@ -203,6 +203,9 @@ interface McpHostBridge {
     fun loadTemplateFromCollection(theme: String): com.example.composition.TemplateGuide? = null
     /** Teks yang terlihat di layar (tema + timer saja yang dipakai); baca saja. */
     fun readScreenTexts(): List<String> = emptyList()
+    /** Indikator MCP/Funnel untuk agent/pengguna. */
+    fun getMcpIndicator(): String = "MCP:?"
+
 }
 
 /** Definisi tool MCP resmi (JSON Schema) untuk host Vision AI eksternal. */

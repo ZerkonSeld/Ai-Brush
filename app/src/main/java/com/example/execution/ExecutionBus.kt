@@ -163,6 +163,13 @@ object ExecutionBus {
     private var mcpStateJob: kotlinx.coroutines.Job? = null
 
     @Volatile
+    private var idleWatchJob: kotlinx.coroutines.Job? = null
+
+    @Volatile
+    var lastMcpActivityMs: Long = 0L
+        private set
+
+    @Volatile
     var onPlanFromMcp: ((ExecutionPlan) -> Unit)? = null
 
     @Volatile
@@ -311,6 +318,16 @@ object ExecutionBus {
             val slug = theme.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
             val file = java.io.File(ctx.filesDir, "template_collection/$slug.json")
             return com.example.composition.TemplateGuide.load(file)
+        }
+
+        override fun getMcpIndicator(): String {
+            val st = _mcpState.value
+            val funnel = _funnelConfig.value
+            return when {
+                st.isRunning && funnel.enabled -> "MCP:ON Funnel:ON (idle mati otomatis 30 menit)"
+                st.isRunning -> "MCP:ON Funnel:OFF"
+                else -> "MCP:OFF"
+            }
         }
 
         override fun readScreenTexts(): List<String> =
@@ -583,8 +600,35 @@ object ExecutionBus {
         )
         mcpServer = server
         mcpStateJob?.cancel()
+        lastMcpActivityMs = System.currentTimeMillis()
+        idleWatchJob?.cancel()
+        idleWatchJob = busScope.launch {
+            // Privasi: Funnel/MCP mati otomatis sesudah idle 30 menit tanpa
+            // request. Indikator pill berubah MCP mati; pengguna bisa
+            // menyalakan lagi dari pill/aplikasi.
+            while (true) {
+                kotlinx.coroutines.delay(60_000)
+                val running = mcpServer?.state?.value?.isRunning == true
+                if (IdlePolicy.shouldAutoOff(
+                        serverRunning = running,
+                        funnelEnabled = _funnelConfig.value.enabled,
+                        lastActivityMs = lastMcpActivityMs,
+                        nowMs = System.currentTimeMillis()
+                    )
+                ) {
+                    stopMcpServer()
+                    _status.value = _status.value.copy(
+                        statusMessage = "MCP/Funnel dimatikan otomatis (idle 30 menit). Nyalakan lagi dari pill bila perlu."
+                    )
+                    break
+                }
+            }
+        }
         mcpStateJob = busScope.launch {
             server.state.collect { st ->
+                if (st.requestCount != _mcpState.value.requestCount) {
+                    lastMcpActivityMs = System.currentTimeMillis()
+                }
                 _mcpState.value = st
                 val fCfg = _funnelConfig.value
                 activeService?.updateFloatingBrushMcpState(
@@ -604,6 +648,8 @@ object ExecutionBus {
     }
 
     fun stopMcpServer() {
+        idleWatchJob?.cancel()
+        idleWatchJob = null
         mcpStateJob?.cancel()
         mcpStateJob = null
         mcpServer?.stop()
