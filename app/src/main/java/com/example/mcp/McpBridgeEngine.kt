@@ -61,7 +61,7 @@ class McpBridgeEngine(
                         "serverInfo",
                         JSONObject()
                             .put("name", "ai-brush-mcp")
-                            .put("version", "1.8.5")
+                            .put("version", "1.8.6")
                     )
                     .put(
                         "instructions",
@@ -1542,7 +1542,6 @@ class McpBridgeEngine(
         val extra = JSONObject()
             .put("tool", "erase_region")
             .put("generatedLines", commands.size)
-            .put("keepWhiteClippedLines", keepWhiteClipped)
             .put("spacing", hatch.spacingUsed.toDouble())
             .put("profileStatus", profileStatus)
         val result = executeStrokeCommands(

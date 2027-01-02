@@ -11,7 +11,7 @@ import kotlin.math.sin
 /**
  * Trace arsiran bertingkat dari panduan template gambar acuan.
  *
- * Bukan jiplakan garis gambar asli: aplikasi membaca value map 100x100 +
+ * Bukan jiplakan garis gambar asli: aplikasi membaca value map 280x280 +
  * flow arsir per sel dari [TemplateGuide], mengarsir global per tingkat kegelapan + ember arah flow —
  * gelap rapat, terang renggang, semua tingkat terwakili,
  * area keepWhite (value < [MIN_VALUE]) kosong sama sekali. Arah garis
@@ -131,7 +131,12 @@ object TemplateTrace {
         if (includeContour) {
             // Kontur dulu, digabung jadi garis panjang dan dibatasi sepertiga
             // cap agar tidak memakan jatah arsiran semua tingkat.
-            var contour = mergeCollinear(contourCommands(guide, bounds, widthGrid))
+            val rawContour = contourCommands(guide, bounds, widthGrid)
+            // 280x280 bisa menghasilkan puluhan ribu segmen kontur: contoh
+            // merata sebelum merge agar tidak O(n^2) meledak di HP.
+            val sampledContour = if (rawContour.size <= 6000) rawContour
+                else rawContour.filterIndexed { i, _ -> i % (rawContour.size / 6000 + 1) == 0 }
+            var contour = mergeCollinear(sampledContour)
             val contourCap = maxOf(1, cap / 3)
             if (contour.size > contourCap) {
                 val longest = contour.sortedByDescending { cmd ->
@@ -147,7 +152,7 @@ object TemplateTrace {
         }
 
         val segmentsBeforeMerge = commands.size
-        commands = mergeCollinear(commands)
+        commands = chainMerge(mergeCollinear(commands))
         // KETAT keepWhite: potong setiap garis di batas area putih template.
         // Merge segmen dan ujung garis tidak boleh menyeberang area putih;
         // yang digambar hanya area bukan putih, sisanya benar-benar kosong.
@@ -269,7 +274,7 @@ object TemplateTrace {
                     if (abs(o.ux * cur.uy - o.uy * cur.ux) > 0.17f) continue // >~10 derajat
                     if (abs(o.offset - cur.offset) > 0.35f) continue
                     val gap = maxOf(o.t0 - t1, t0 - o.t1)
-                    if (gap > 1.2f) continue
+                    if (gap > 2.0f) continue
                     used[j] = true
                     t0 = minOf(t0, o.t0); t1 = maxOf(t1, o.t1)
                     grew = true
@@ -304,7 +309,7 @@ object TemplateTrace {
         guide: TemplateGuide,
         bounds: GridRegionBounds? = null,
         widthGrid: Float = 0.35f,
-        threshold: Float = 0.35f
+        threshold: Float = 0.18f
     ): List<RawStrokeCommand> {
         val cells = TemplateGuide.CELLS
         val cellSize = 50f / cells
@@ -434,7 +439,7 @@ object TemplateTrace {
                                 (ny * cOff + uy * tt).coerceIn(0f, 50f)
                             )
                             out += RawStrokeCommand(
-                                points = listOf(pt(st), pt(endT)),
+                                points = listOf(pt(st - 0.12f), pt(endT + 0.12f)),
                                 phase = "SHADING",
                                 region = "trace-$label",
                                 targetValue = repValue.coerceIn(0f, 1f),
@@ -502,6 +507,45 @@ object TemplateTrace {
                     }
                 }
             }
+        }
+        return out
+    }
+
+    /**
+     * Sambung segmen yang ujungnya bertemu/berdekatan (celah <= 0.4 grid)
+     * menjadi satu stroke poliline kontinu, agar garis hasil decode tidak
+     * putus-putus jadi dash. Hanya segmen sefase dan kegelapan mirip.
+     */
+    fun chainMerge(commands: List<RawStrokeCommand>): List<RawStrokeCommand> {
+        val used = BooleanArray(commands.size)
+        val out = mutableListOf<RawStrokeCommand>()
+        fun dist(a: GridPoint, b: GridPoint) = kotlin.math.hypot(a.x - b.x, a.y - b.y)
+        for (i in commands.indices) {
+            if (used[i]) continue
+            used[i] = true
+            var pts = commands[i].points.toMutableList()
+            var grew = true
+            while (grew) {
+                grew = false
+                for (j in commands.indices) {
+                    if (used[j]) continue
+                    val o = commands[j]
+                    if (o.phase != commands[i].phase) continue
+                    if (kotlin.math.abs((o.targetValue ?: 0f) - (commands[i].targetValue ?: 0f)) > 0.2f) continue
+                    val head = pts.first(); val tail = pts.last()
+                    val oh = o.points.first(); val ot = o.points.last()
+                    when {
+                        dist(tail, oh) <= 0.4f -> { pts.addAll(o.points.drop(1)); used[j] = true; grew = true }
+                        dist(tail, ot) <= 0.4f -> { pts.addAll(o.points.reversed().drop(1)); used[j] = true; grew = true }
+                        dist(head, ot) <= 0.4f -> { pts = (o.points.dropLast(1) + pts).toMutableList(); used[j] = true; grew = true }
+                        dist(head, oh) <= 0.4f -> { pts = (o.points.reversed().dropLast(1) + pts).toMutableList(); used[j] = true; grew = true }
+                    }
+                }
+            }
+            // Buang titik duplikat berurutan.
+            val clean = mutableListOf<GridPoint>()
+            for (pt in pts) if (clean.isEmpty() || dist(clean.last(), pt) > 0.01f) clean += pt
+            if (clean.size >= 2) out += commands[i].copy(points = clean)
         }
         return out
     }

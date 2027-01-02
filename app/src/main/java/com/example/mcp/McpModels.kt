@@ -703,7 +703,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "get_template_guide",
-                    description = "Membaca panduan template dari gambar acuan yang ditempel pengguna di Studio (bukan jiplakan garis). Mengembalikan valueMapAscii 100x100 digit 0..9 (0=biarkan putih, 9=hitam pekat; sel kolom c baris r menutupi grid x c*0.5..c*0.5+0.5, y r*0.5..r*0.5+0.5; valueMapAsciiCoarse50/25 ringkasan kasar agar mudah dibaca), flowMapAscii arah arsir per sel ('-' mendatar, '|' tegak, '/' naik, '\\' turun, '.' jangan diarsir), regions dark/mid/keepWhite berkoordinat grid 0..50, langkah howToDraw, dan exampleStroke. Baca ini SEBELUM menggambar bila templateGuideActive, uji batch dengan simulate_strokes (error dihitung terhadap template ini), lalu draw_strokes mengikuti value+flow.",
+                    description = "Membaca panduan template dari gambar acuan yang ditempel pengguna di Studio (bukan jiplakan garis). Mengembalikan valueMapAscii 280x280 digit 0..9 (pembacaan pixel 280x280, detail wajah dipertahankan; 0=biarkan putih, 9=hitam pekat; sel menutupi grid selebar 50/280; valueMapAsciiCoarse100/50/25 ringkasan kasar agar mudah dibaca, trace internal memakai 280x280 dan hanya area bukan putih), flowMapAscii arah arsir per sel ('-' mendatar, '|' tegak, '/' naik, '\\' turun, '.' jangan diarsir), regions dark/mid/keepWhite berkoordinat grid 0..50, langkah howToDraw, dan exampleStroke. Baca ini SEBELUM menggambar bila templateGuideActive, uji batch dengan simulate_strokes (error dihitung terhadap template ini), lalu draw_strokes mengikuti value+flow.",
                     properties = JSONObject(),
                     required = emptyList()
                 )
