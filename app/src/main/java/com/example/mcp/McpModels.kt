@@ -121,7 +121,7 @@ data class McpFunnelConfig(
             // Origin suffix duplikat node-brush-<angka> tidak resolve: migrasi
             // label pertamanya ke node-brush, tailnet-nya dipertahankan.
             val migratedHost = host.replaceFirst(
-                Regex("^" + Regex.escape(DEFAULT_NODE_HOSTNAME) + "-[0-9]+(?=\.)"),
+                Regex("^" + Regex.escape(DEFAULT_NODE_HOSTNAME) + "-[0-9]+(?=\\.)"),
                 DEFAULT_NODE_HOSTNAME
             )
             if (!host.matches(Regex("^[a-z0-9.-]+$")) || host.contains("..")) return null
