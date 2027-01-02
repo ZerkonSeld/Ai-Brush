@@ -320,6 +320,99 @@ object McpToolDefinitions {
             )
             put(
                 tool(
+                    name = "hatch_region",
+                    description = "ARSIR MATEMATIS RATA: agent cukup kirim area poligon + sudut + jarak/kepadatan, aplikasi membuat garis arsir sejajar berjarak rata dan memotongnya tepat di batas poligon (jangan mengetik koordinat tiap garis). Grid 0..50. angle_deg: 0=mendatar, 90=tegak, 45=diagonal turun, -45=diagonal naik. spacing=jarak antar garis satuan grid (0.35..5, mis. 0.8 rapat rapi untuk brush kecil); atau density 0..1 sebagai alternatif (1=paling rapat). Maks 240 garis per panggilan. Melewati StrokeValidator + SafetyGuard + region aktif yang sama dengan draw_strokes. Bila template acuan aktif dan arsir menaikkan error template (area keepWhite), DITOLAK seperti simulate_strokes kecuali force=true. dry_run=true hanya menghitung garis+error tanpa menggambar. Contoh: {\"polygon\":[[15,10],[35,10],[38,30],[20,38],[13,25]],\"angle_deg\":45,\"spacing\":0.8,\"region\":\"rambut\",\"targetValue\":0.9,\"reason\":\"massa gelap rambut mengikuti flow template\"}",
+                    properties = JSONObject()
+                        .put(
+                            "polygon",
+                            JSONObject()
+                                .put("type", "array")
+                                .put("description", "Poligon area arsir, array [x,y] grid 0..50, minimal 3 titik. Garis dipotong tepat di batas poligon.")
+                                .put("items", JSONObject().put("type", "array"))
+                        )
+                        .put(
+                            "angle_deg",
+                            JSONObject()
+                                .put("type", "number")
+                                .put("description", "Sudut arah garis arsir derajat: 0 mendatar, 90 tegak, 45 diagonal turun, -45 diagonal naik. Default 45.")
+                        )
+                        .put(
+                            "spacing",
+                            JSONObject()
+                                .put("type", "number")
+                                .put("description", "Jarak antar garis satuan grid 0.35..5 (mis. 0.8). Bila diisi, density diabaikan.")
+                        )
+                        .put(
+                            "density",
+                            JSONObject()
+                                .put("type", "number")
+                                .put("description", "Alternatif spacing: kepadatan 0..1 (1=paling rapat spacing 0.4, 0=renggang spacing 2.5).")
+                        )
+                        .put(
+                            "region",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Nama region keputusan, mis. rambut/jenggot/jubah. Wajib.")
+                        )
+                        .put(
+                            "targetValue",
+                            JSONObject()
+                                .put("type", "number")
+                                .put("description", "Target kegelapan region 0.0..1.0 (default 0.85).")
+                        )
+                        .put(
+                            "reason",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Alasan keputusan arsir tertulis jelas. Wajib.")
+                        )
+                        .put(
+                            "width_grid",
+                            JSONObject()
+                                .put("type", "number")
+                                .put("description", "Ketebalan garis grid 0.1..2 (default 0.35, tipis untuk arsir rapi).")
+                        )
+                        .put(
+                            "dry_run",
+                            JSONObject()
+                                .put("type", "boolean")
+                                .put("description", "true = hitung garis dan error template saja, tidak menggambar.")
+                        )
+                        .put(
+                            "force",
+                            JSONObject()
+                                .put("type", "boolean")
+                                .put("description", "true = tetap gambar walau error template naik (default false: ditolak).")
+                        )
+                        .put(
+                            "label",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Label singkat batch.")
+                        )
+                        .put(
+                            "reply",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Balasan teks singkat opsional untuk composer chat pill.")
+                        )
+                        .put(
+                            "agent_name",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Nama agent pengirim (default: Muse).")
+                        )
+                        .put(
+                            "replace_plan",
+                            JSONObject()
+                                .put("type", "boolean")
+                                .put("description", "true untuk mengganti rencana preview, false untuk menambahkan.")
+                        ),
+                    required = listOf("polygon", "region", "reason")
+                )
+            )
+            put(
+                tool(
                     name = "get_chat_messages",
                     description = "TRIGGER CHAT FLOATING: pengguna mengetik di pill floating tanpa membuka aplikasi; pesan masuk antrean persisten. Agent mana pun (Claude/Goku/AI lain) yang terhubung MCP/funnel dengan token sah memanggil tool ini untuk menerima pesan, lalu membalas dengan reply_chat_message; balasan otomatis tampil di floating pill. Membaca antrean pesan persisten dari composer chat pill floating brush. Broadcast: agent mana pun yang terhubung lewat MCP/funnel dengan token sah bisa membaca; pesan tidak dihapus saat dibaca satu agent, gunakan since_id untuk mengejar pesan yang belum dilihat. wait_ms>0 menunggu (long-poll) sampai ada pesan pengguna baru yang belum dibaca agent_name ini.",
                     properties = JSONObject()

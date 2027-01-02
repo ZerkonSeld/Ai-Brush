@@ -1196,4 +1196,108 @@ class ExampleRobolectricTest {
         assertTrue(list.contains("get_template_guide"))
         assertTrue(list.contains("valueMapAscii"))
     }
+
+    @Test
+    fun `hatch_region arsir rata di dalam poligon sudut jarak dihormati area putih template ditolak`() = runTest {
+        // Generator murni: poligon segitiga, arsir 45 derajat spacing 1.
+        val triangle = listOf(
+            com.example.domain.GridPoint(10f, 10f),
+            com.example.domain.GridPoint(40f, 10f),
+            com.example.domain.GridPoint(25f, 40f)
+        )
+        val hatch = com.example.composition.HatchRegion.generate(triangle, angleDeg = 45f, spacing = 1f)
+        assertTrue("harus ada garis arsir", hatch.segments.size > 10)
+        // Sudut dihormati: semua segmen searah 45 derajat (dx == dy).
+        for (seg in hatch.segments) {
+            val dx = seg[1].x - seg[0].x
+            val dy = seg[1].y - seg[0].y
+            assertEquals("segmen harus 45 derajat: $seg", dx, dy, 0.05f)
+            // Tidak keluar poligon: titik tengah segmen di dalam segitiga
+            // (ujung tepat di batas, jadi uji titik tengah + sedikit masuk).
+            val mid = com.example.domain.GridPoint((seg[0].x + seg[1].x) / 2f, (seg[0].y + seg[1].y) / 2f)
+            assertTrue(
+                "titik tengah $mid keluar poligon",
+                com.example.composition.HatchRegion.pointInPolygon(mid, triangle)
+            )
+            for (p in seg) {
+                assertTrue(p.x in 9.9f..40.1f && p.y in 9.9f..40.1f)
+            }
+        }
+        // Jarak rata: offset normal antar garis berurutan == spacing.
+        val nx = -kotlin.math.sin(Math.toRadians(45.0)).toFloat()
+        val ny = kotlin.math.cos(Math.toRadians(45.0)).toFloat()
+        val offsets = hatch.segments.map { it[0].x * nx + it[0].y * ny }.sorted()
+        for (i in 1 until offsets.size) {
+            assertEquals("jarak antar garis harus rata 1.0", 1f, offsets[i] - offsets[i - 1], 0.05f)
+        }
+        // Batas jumlah garis: spacing sangat rapat dipotong di MAX_LINES.
+        val dense = com.example.composition.HatchRegion.generate(
+            listOf(
+                com.example.domain.GridPoint(0f, 0f),
+                com.example.domain.GridPoint(50f, 0f),
+                com.example.domain.GridPoint(50f, 50f),
+                com.example.domain.GridPoint(0f, 50f)
+            ),
+            angleDeg = 90f, spacing = 0.35f
+        )
+        assertTrue(dense.segments.size <= com.example.composition.HatchRegion.MAX_LINES)
+
+        // MCP end-to-end dengan template separuh kiri hitam / kanan putih.
+        val w = 200; val h = 200
+        val argb = IntArray(w * h) { i -> if (i % w < w / 2) 0xFF101010.toInt() else 0xFFFFFFFF.toInt() }
+        val guide = com.example.composition.TemplateGuide.fromField(
+            com.example.composition.HighResField.fromArgb(argb, w, h), "Acuan hatch"
+        )
+        var submitted: List<ValidatedStroke> = emptyList()
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = CalibrationMap(
+                canvas = NormalizedRect(0f, 0f, 1f, 1f), confirmedByUser = true
+            )
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String) = Result.success("ok")
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String): Result<String> {
+                submitted = strokes
+                return Result.success("ok")
+            }
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+            override fun getTemplateGuide() = guide
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        fun call(name: String, args: String) =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}"
+
+        // Arsir area gelap kiri: diterima, garis benar-benar disubmit.
+        val darkArgs = """{"polygon":[[4,8],[20,8],[20,42],[4,42]],"angle_deg":45,"spacing":1.2,"region":"rambut","targetValue":0.9,"reason":"massa gelap template"}"""
+        val darkResp = engine.handleJsonRpc(call("hatch_region", darkArgs))!!
+        assertTrue("darkResp=$darkResp", darkResp.contains("generatedLines"))
+        assertTrue("darkResp=$darkResp", submitted.isNotEmpty())
+        assertTrue(submitted.all { s -> s.points.all { it.x <= 20.1f } })
+
+        // NEGATIVE: arsir area putih kanan menaikkan error template -> ditolak, tidak disubmit ulang.
+        val submittedBefore = submitted
+        val whiteArgs = """{"polygon":[[32,8],[46,8],[46,42],[32,42]],"angle_deg":45,"spacing":1.2,"region":"wajah","targetValue":0.9,"reason":"sengaja area putih"}"""
+        val whiteResp = engine.handleJsonRpc(call("hatch_region", whiteArgs))!!
+        assertTrue("whiteResp=$whiteResp", whiteResp.contains("DITOLAK template"))
+        assertTrue("whiteResp=$whiteResp", whiteResp.contains("keepWhite"))
+        assertTrue(submitted === submittedBefore)
+
+        // dry_run: menghitung tanpa menggambar.
+        val dryResp = engine.handleJsonRpc(
+            call("hatch_region", darkArgs.dropLast(1) + ""","dry_run":true}""")
+        )!!
+        assertTrue("dryResp=$dryResp", dryResp.contains("dryRun"))
+        assertTrue(submitted === submittedBefore)
+
+        // tools/list memuat hatch_region + contoh pemakaian.
+        val list = engine.handleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
+        )!!
+        assertTrue(list.contains("hatch_region"))
+        assertTrue(list.contains("ARSIR MATEMATIS"))
+    }
 }

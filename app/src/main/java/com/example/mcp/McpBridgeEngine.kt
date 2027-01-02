@@ -165,6 +165,8 @@ class McpBridgeEngine(
 
             "draw_strokes" -> handleDrawStrokes(args)
 
+            "hatch_region" -> handleHatchRegion(args)
+
             "get_chat_messages" -> handleGetChatMessages(args)
 
             "send_chat_reply", "reply_chat_message" -> handleSendChatReply(args)
@@ -353,36 +355,181 @@ class McpBridgeEngine(
             return textToolResult("DITOLAK parser: $err", isError = true)
         }
 
-        val validation = StrokeValidator.validateBatch(
+        return executeStrokeCommands(
             commands = parsed.envelope.strokes,
-            macroFormsReady = macroReady,
-            allowInternalScaffold = false,
-            idPrefix = "mcp",
-            allowedGridBounds = activeBounds
+            cal = cal,
+            label = label,
+            replacePlan = replacePlan,
+            macroReady = macroReady,
+            reply = args.optString("reply", "").trim(),
+            agentName = args.optString("agent_name", "Muse").trim().ifBlank { "Muse" }
         )
-        if (activeBounds != null && validation.issues.isNotEmpty()) {
-            val details = validation.issues.take(5).joinToString("; ") { it.message }
+    }
+
+    /**
+     * hatch_region: agent mengirim poligon area + sudut + jarak/kepadatan,
+     * aplikasi membuat garis arsir sejajar berjarak rata secara matematis
+     * (dipotong tepat di batas poligon), lalu pipeline validasi yang SAMA
+     * dengan draw_strokes: StrokeValidator + SafetyGuard + region aktif.
+     * Bila template acuan aktif dan arsir menaikkan error template (mis.
+     * mengarsir area keepWhite), ditolak seperti simulate_strokes, kecuali
+     * force=true. dry_run=true hanya menghitung tanpa menggambar.
+     */
+    private fun handleHatchRegion(args: JSONObject): JSONObject {
+        val cal: CalibrationMap = host.getCalibration()
+        if (!cal.isReadyForExecution) {
+            return textToolResult(
+                "DITOLAK: Kalibrasi canvas belum dikonfirmasi pengguna. Minta pengguna menekan Konfirmasi & Simpan di tab Kalibrasi.",
+                isError = true
+            )
+        }
+        val polygonArr = args.optJSONArray("polygon")
+            ?: return textToolResult(
+                "DITOLAK: field 'polygon' wajib berupa array titik grid 0..50, contoh [[15,10],[35,10],[38,30],[20,38],[13,25]].",
+                isError = true
+            )
+        val polygon = mutableListOf<com.example.domain.GridPoint>()
+        for (i in 0 until polygonArr.length()) {
+            val pt = polygonArr.optJSONArray(i)
+                ?: return textToolResult("DITOLAK: polygon[$i] wajib berupa [x,y].", isError = true)
+            if (pt.length() < 2) {
+                return textToolResult("DITOLAK: polygon[$i] wajib berupa [x,y].", isError = true)
+            }
+            val x = pt.optDouble(0, Double.NaN).toFloat()
+            val y = pt.optDouble(1, Double.NaN).toFloat()
+            if (x.isNaN() || y.isNaN() || x !in 0f..50f || y !in 0f..50f) {
+                return textToolResult("DITOLAK: polygon[$i] ($x,$y) di luar grid 0..50.", isError = true)
+            }
+            polygon.add(com.example.domain.GridPoint(x, y))
+        }
+        if (polygon.size < 3) {
+            return textToolResult("DITOLAK: polygon minimal 3 titik.", isError = true)
+        }
+
+        val region = args.optString("region", "").trim()
+        val reason = args.optString("reason", "").trim()
+        if (region.isEmpty()) {
+            return textToolResult("DITOLAK: wajib menyertakan 'region' (nama area, mis. \"rambut\").", isError = true)
+        }
+        if (reason.length < 4) {
+            return textToolResult("DITOLAK: 'reason' wajib tertulis jelas (>= 4 karakter).", isError = true)
+        }
+        val targetValue = args.optDouble("targetValue", args.optDouble("target_value", 0.85)).toFloat()
+        if (targetValue.isNaN() || targetValue !in 0f..1f) {
+            return textToolResult("DITOLAK: 'targetValue' harus 0.0..1.0.", isError = true)
+        }
+        val angleDeg = args.optDouble("angle_deg", args.optDouble("angleDeg", 45.0)).toFloat()
+        if (angleDeg.isNaN() || angleDeg !in -360f..360f) {
+            return textToolResult("DITOLAK: 'angle_deg' harus -360..360.", isError = true)
+        }
+        val spacing = when {
+            args.has("spacing") -> args.optDouble("spacing", 1.0).toFloat()
+            args.has("density") -> com.example.composition.HatchRegion
+                .spacingFromDensity(args.optDouble("density", 0.5).toFloat())
+            else -> 1.0f
+        }
+        if (spacing.isNaN() || spacing <= 0f) {
+            return textToolResult("DITOLAK: 'spacing' harus > 0 (satuan grid, mis. 0.8).", isError = true)
+        }
+
+        val hatch = com.example.composition.HatchRegion.generate(polygon, angleDeg, spacing)
+        if (hatch.segments.isEmpty()) {
+            return textToolResult(
+                "DITOLAK: poligon terlalu kecil/sempit untuk spacing ${hatch.spacingUsed}, tidak ada garis arsir yang muat.",
+                isError = true
+            )
+        }
+        val widthGrid = args.optDouble("width_grid", 0.35).toFloat().coerceIn(0.1f, 2f)
+        val commands = hatch.segments.map { segment ->
+            com.example.domain.RawStrokeCommand(
+                points = segment,
+                phase = "SHADING",
+                region = region,
+                targetValue = targetValue,
+                directionDeg = hatch.angleDegUsed,
+                reason = reason,
+                internalOnly = false,
+                widthGrid = widthGrid,
+                pressure = 0.8f
+            )
+        }
+        val label = args.optString("label", "Arsir $region").ifBlank { "Arsir $region" }
+        val extra = JSONObject()
+            .put("tool", "hatch_region")
+            .put("generatedLines", hatch.segments.size)
+            .put("angleDeg", hatch.angleDegUsed.toDouble())
+            .put("spacing", hatch.spacingUsed.toDouble())
+            .put("truncatedAtMaxLines", hatch.truncated)
+            .put("maxLines", com.example.composition.HatchRegion.MAX_LINES)
+        return executeStrokeCommands(
+            commands = commands,
+            cal = cal,
+            label = label,
+            replacePlan = args.optBoolean("replace_plan", false),
+            macroReady = true,
+            reply = args.optString("reply", "").trim(),
+            agentName = args.optString("agent_name", "Muse").trim().ifBlank { "Muse" },
+            extraSummary = extra,
+            templateGate = !args.optBoolean("force", false),
+            dryRun = args.optBoolean("dry_run", false)
+        )
+    }
+
+    /**
+     * Pipeline bersama draw_strokes & hatch_region: validasi ketat per
+     * potongan MAX_BATCH_STROKES, SafetyGuard per stroke, error template,
+     * lalu submit. [templateGate]=true menolak batch yang menaikkan error
+     * template (area keepWhite), sama seperti simulate_strokes.
+     */
+    private fun executeStrokeCommands(
+        commands: List<com.example.domain.RawStrokeCommand>,
+        cal: CalibrationMap,
+        label: String,
+        replacePlan: Boolean,
+        macroReady: Boolean,
+        reply: String,
+        agentName: String,
+        extraSummary: JSONObject? = null,
+        templateGate: Boolean = false,
+        dryRun: Boolean = false
+    ): JSONObject {
+        val activeBounds = cal.activeGridBounds()
+        val validStrokes = mutableListOf<com.example.domain.ValidatedStroke>()
+        val issues = mutableListOf<com.example.validation.ValidationIssue>()
+        commands.chunked(StrokeValidator.MAX_BATCH_STROKES).forEachIndexed { chunkIdx, chunk ->
+            val validation = StrokeValidator.validateBatch(
+                commands = chunk,
+                macroFormsReady = macroReady,
+                allowInternalScaffold = false,
+                idPrefix = "mcp$chunkIdx",
+                allowedGridBounds = activeBounds
+            )
+            validStrokes.addAll(validation.validStrokes)
+            issues.addAll(validation.issues)
+        }
+        if (activeBounds != null && issues.isNotEmpty()) {
+            val details = issues.take(5).joinToString("; ") { it.message }
             return textToolResult(
                 "DITOLAK validator (region aktif ${activeBounds.formatRange()}): $details",
                 isError = true
             )
         }
-        if (validation.validStrokes.isEmpty()) {
-            val details = validation.issues.take(5).joinToString("; ") { it.message }
+        if (validStrokes.isEmpty()) {
+            val details = issues.take(5).joinToString("; ") { it.message }
             return textToolResult("DITOLAK validator: $details", isError = true)
         }
 
         // Periksa SafetyGuard keras per stroke (zona terlarang, luar canvas, internalOnly, region aktif)
-        val safeStrokes = validation.validStrokes.filter { s ->
+        val safeStrokes = validStrokes.filter { s ->
             SafetyGuard.checkStroke(s, cal) is SafetyVerdict.Allowed
         }
         if (safeStrokes.isEmpty()) {
-            val sampleReason = (SafetyGuard.checkStroke(validation.validStrokes.first(), cal) as? SafetyVerdict.Blocked)?.reason
+            val sampleReason = (SafetyGuard.checkStroke(validStrokes.first(), cal) as? SafetyVerdict.Blocked)?.reason
                 ?: "Melanggar batas canvas atau zona terlarang."
             return textToolResult("DIBLOKIR SafetyGuard: $sampleReason", isError = true)
         }
 
-        val blockedCount = validation.validStrokes.size - safeStrokes.size
+        val blockedCount = validStrokes.size - safeStrokes.size
         // Error template dihitung SEBELUM submit (sesudah submit plan aktif sudah
         // memuat stroke baru, jadi "before" akan salah).
         val templateGuide = host.getTemplateGuide()
@@ -395,6 +542,41 @@ class McpBridgeEngine(
             val after = com.example.composition.StrokeSimulator.rasterize(before.copy(), safeStrokes)
             before.meanSquaredError(target) to after.meanSquaredError(target)
         }
+        if (templateGate && templateGuide != null && templateErrors != null &&
+            templateErrors.second > templateErrors.first
+        ) {
+            val summary = JSONObject()
+                .put("accepted", 0)
+                .put("templateGuideActive", true)
+                .put("templateGuideName", templateGuide.name)
+                .put("templateErrorBefore", templateErrors.first.toDouble())
+                .put("templateErrorAfter", templateErrors.second.toDouble())
+                .put(
+                    "message",
+                    "DITOLAK template: arsir menaikkan error (${templateErrors.first} -> ${templateErrors.second}), " +
+                        "kemungkinan mengarsir area keepWhite. Periksa get_template_guide, atau kirim force=true bila memang disengaja."
+                )
+            extraSummary?.keys()?.forEach { key -> summary.put(key, extraSummary.get(key)) }
+            return textToolResult(summary.toString(), isError = true)
+        }
+        if (dryRun) {
+            val summary = JSONObject()
+                .put("dryRun", true)
+                .put("accepted", safeStrokes.size)
+                .put("blockedBySafetyGuard", blockedCount)
+                .put("validationIssues", issues.size)
+                .put("regionLabel", cal.regionSummaryLabel())
+                .put("message", "Simulasi saja: ${safeStrokes.size} garis arsir valid, tidak digambar.")
+            if (templateGuide != null && templateErrors != null) {
+                summary.put("templateGuideActive", true)
+                    .put("templateErrorBefore", templateErrors.first.toDouble())
+                    .put("templateErrorAfter", templateErrors.second.toDouble())
+            } else {
+                summary.put("templateGuideActive", false)
+            }
+            extraSummary?.keys()?.forEach { key -> summary.put(key, extraSummary.get(key)) }
+            return textToolResult(summary.toString(), isError = false)
+        }
         val submitRes = host.submitValidatedStrokes(safeStrokes, replacePlan, label)
         return if (submitRes.isFailure) {
             textToolResult(
@@ -402,10 +584,8 @@ class McpBridgeEngine(
                 isError = true
             )
         } else {
-            val optionalReply = args.optString("reply", "").trim()
-            if (optionalReply.isNotEmpty()) {
-                val agentName = args.optString("agent_name", "Muse").trim().ifBlank { "Muse" }
-                host.addAgentChatReply(agentName, optionalReply.take(600))
+            if (reply.isNotEmpty()) {
+                host.addAgentChatReply(agentName, reply.take(600))
             }
             val summary = JSONObject()
                 .put("accepted", safeStrokes.size)
@@ -420,9 +600,10 @@ class McpBridgeEngine(
                     }
                 }
                 .put("blockedBySafetyGuard", blockedCount)
-                .put("validationIssues", validation.issues.size)
+                .put("validationIssues", issues.size)
                 .put("regionLabel", cal.regionSummaryLabel())
                 .put("message", submitRes.getOrThrow())
+            extraSummary?.keys()?.forEach { key -> summary.put(key, extraSummary.get(key)) }
             textToolResult(summary.toString(), isError = false)
         }
     }
