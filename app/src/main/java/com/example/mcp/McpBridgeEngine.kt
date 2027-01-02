@@ -19,6 +19,11 @@ import org.json.JSONObject
 class McpBridgeEngine(
     private val host: McpHostBridge
 ) {
+    companion object {
+        /** Batas entri rejectedStrokes per respons; sisanya dihitung di rejectedCount. */
+        const val MAX_REJECTED_REPORT = 100
+    }
+
     /**
      * Proses satu pesan JSON-RPC 2.0.
      * Mengembalikan null untuk notifikasi (tanpa `id`).
@@ -109,6 +114,16 @@ class McpBridgeEngine(
                     .put("colorPanel", cal.colorPanel?.let { JSONObject().put("x", it.x).put("y", it.y) } ?: JSONObject.NULL)
                     .put("blackColor", cal.blackColor?.let { JSONObject().put("x", it.x).put("y", it.y) } ?: JSONObject.NULL)
                     .put("sizeSlider", cal.sizeSlider?.toJson() ?: JSONObject.NULL)
+                    .put("opacitySlider", cal.opacitySlider?.toJson() ?: JSONObject.NULL)
+                    .put("undoButton", cal.undoButton?.let { JSONObject().put("x", it.x).put("y", it.y) } ?: JSONObject.NULL)
+                    .put(
+                        "brushToolsCalibrated",
+                        JSONObject()
+                            .put("size", cal.sizeSlider != null)
+                            .put("opacity", cal.opacitySlider != null)
+                            .put("undo", cal.undoButton != null)
+                            .put("hint", "false = belum terkalibrasi; set_brush/undo akan menolak jujur, minta pengguna menandai marker-nya di tab Kalibrasi (Slider Ukuran / Slider Opacity / Undo).")
+                    )
                     .put("forbiddenZones", JSONArray().apply { cal.forbiddenZones.forEach { put(it.toJson()) } })
                     .put("executionRunning", st.isRunning)
                     .put("executionPaused", st.isPaused)
@@ -166,6 +181,12 @@ class McpBridgeEngine(
             "draw_strokes" -> handleDrawStrokes(args)
 
             "hatch_region" -> handleHatchRegion(args)
+
+            "trace_template" -> handleTraceTemplate(args)
+
+            "set_brush" -> handleSetBrush(args)
+
+            "undo" -> handleUndo(args)
 
             "get_chat_messages" -> handleGetChatMessages(args)
 
@@ -243,6 +264,18 @@ class McpBridgeEngine(
                 val current = com.example.composition.StrokeSimulator.rasterize(com.example.composition.DarknessGrid(), plan?.executableStrokes ?: emptyList())
                 val commit = com.example.composition.StrokeSimulator.tryCommit(current, target, validation.validStrokes)
                 val summary = JSONObject().put("accepted", commit.accepted).put("errorBefore", commit.errorBefore.toDouble()).put("errorAfter", commit.errorAfter.toDouble()).put("reason", commit.reason)
+                    .put("submitted", parsed.envelope.strokes.size)
+                    .put("rejectedCount", validation.issues.size)
+                    .put(
+                        "rejectedStrokes",
+                        JSONArray(validation.issues.take(MAX_REJECTED_REPORT).map { issue ->
+                            JSONObject()
+                                .put("index", issue.index)
+                                .put("region", parsed.envelope.strokes.getOrNull(issue.index)?.region ?: JSONObject.NULL)
+                                .put("stage", "validator")
+                                .put("reason", issue.message)
+                        })
+                    )
                     .put("templateGuideActive", guide != null)
                     .put("errorTargetSource", if (guide != null) "template_guide" else "theme_field")
                 textToolResult(summary.toString(2), isError = false)
@@ -276,11 +309,16 @@ class McpBridgeEngine(
                 val slider = cal.sizeSlider
                     ?: return textToolResult("DITOLAK: Marker 'size_slider' masih null (belum dikalibrasi).", isError = true)
                 val v = args.optDouble("value", 0.35).toFloat().coerceIn(0f, 1f)
-                com.example.domain.NormalizedPoint(
-                    x = slider.left + v * slider.width,
-                    y = (slider.top + slider.bottom) * 0.5f
-                )
+                sliderPointForValue(slider, v)
             }
+            "opacity_slider" -> {
+                val slider = cal.opacitySlider
+                    ?: return textToolResult("DITOLAK: Marker 'opacity_slider' masih null (belum dikalibrasi). Minta pengguna menandai Slider Opacity di tab Kalibrasi; koordinat tidak ditebak.", isError = true)
+                val v = args.optDouble("value", 0.8).toFloat().coerceIn(0f, 1f)
+                sliderPointForValue(slider, v)
+            }
+            "undo" -> cal.undoButton
+                ?: return textToolResult("DITOLAK: Marker 'undo' masih null (belum dikalibrasi). Minta pengguna menandai tombol Undo di tab Kalibrasi; koordinat tidak ditebak.", isError = true)
             "canvas_point" -> {
                 val canvas = cal.canvas
                     ?: return textToolResult("DITOLAK: Canvas masih null.", isError = true)
@@ -305,7 +343,7 @@ class McpBridgeEngine(
                 )
             }
             else -> return textToolResult(
-                "DITOLAK: Alat '$toolName' tidak diizinkan. Hanya pencil, color_panel, black_color, size_slider, atau canvas_point (Submit/Go Back/Sampah/Toko selalu diblokir).",
+                "DITOLAK: Alat '$toolName' tidak diizinkan. Hanya pencil, color_panel, black_color, size_slider, opacity_slider, undo, atau canvas_point (Submit/Go Back/Sampah/Toko selalu diblokir).",
                 isError = true
             )
         }
@@ -475,6 +513,221 @@ class McpBridgeEngine(
         )
     }
 
+
+    /**
+     * trace_template: arsiran bertingkat otomatis dari panduan template aktif.
+     * Aplikasi membaca value map + flow, mengarsir gelap rapat / terang
+     * renggang / keepWhite kosong. dry_run default TRUE (hitung dulu);
+     * kirim dry_run=false untuk benar-benar menggambar.
+     */
+    private fun handleTraceTemplate(args: JSONObject): JSONObject {
+        val cal: CalibrationMap = host.getCalibration()
+        if (!cal.isReadyForExecution) {
+            return textToolResult(
+                "DITOLAK: Kalibrasi canvas belum dikonfirmasi pengguna. Minta pengguna menekan Konfirmasi & Simpan di tab Kalibrasi.",
+                isError = true
+            )
+        }
+        val guide = host.getTemplateGuide()
+            ?: return textToolResult(
+                JSONObject()
+                    .put("templateGuideActive", false)
+                    .put("message", "DITOLAK: belum ada gambar acuan ditempel. Minta pengguna menempel gambar di Studio (tombol 'Tempel Gambar Acuan'), lalu panggil trace_template lagi. Tanpa template, pakai hatch_region/draw_strokes manual.")
+                    .toString(),
+                isError = true
+            )
+        val maxStrokes = args.optInt("max_strokes", 600)
+        val minValue = args.optDouble("min_value", com.example.composition.TemplateTrace.MIN_VALUE.toDouble()).toFloat()
+        val widthGrid = args.optDouble("width_grid", 0.3).toFloat()
+        val trace = com.example.composition.TemplateTrace.generate(
+            guide = guide,
+            maxStrokes = maxStrokes,
+            minValue = minValue,
+            bounds = cal.activeGridBounds(),
+            widthGrid = widthGrid
+        )
+        if (trace.commands.isEmpty()) {
+            return textToolResult(
+                "DITOLAK: template '${guide.name}' tidak menghasilkan arsiran (semua sel keepWhite/di luar region aktif, atau min_value terlalu tinggi). Turunkan min_value atau periksa region aktif.",
+                isError = true
+            )
+        }
+        val dryRun = args.optBoolean("dry_run", true)
+        val extra = JSONObject()
+            .put("tool", "trace_template")
+            .put("templateGuideName", guide.name)
+            .put("generatedStrokes", trace.commands.size)
+            .put("keepWhiteCellsSkipped", trace.keepWhiteCells)
+            .put("outsideRegionCellsSkipped", trace.outsideRegionCells)
+            .put("spacingScaled", trace.spacingScaled)
+            .put("spacingScale", trace.spacingScale.toDouble())
+            .put(
+                "bands",
+                JSONArray(trace.bands.map { b ->
+                    JSONObject()
+                        .put("label", b.label)
+                        .put("valueRange", JSONArray(listOf(b.minValue.toDouble(), b.maxValue.toDouble())))
+                        .put("spacing", b.spacing.toDouble())
+                        .put("strokeCount", b.strokeCount)
+                })
+            )
+            .put(
+                "nextStep",
+                if (dryRun) "Ini dry_run: belum digambar. Bila error template turun dan band masuk akal, panggil lagi dengan dry_run=false (brush kecil dulu via set_brush)."
+                else "Arsiran trace dijalankan."
+            )
+        return executeStrokeCommands(
+            commands = trace.commands,
+            cal = cal,
+            label = args.optString("label", "Trace template ${guide.name}").ifBlank { "Trace template" },
+            replacePlan = args.optBoolean("replace_plan", false),
+            macroReady = true,
+            reply = args.optString("reply", "").trim(),
+            agentName = args.optString("agent_name", "Muse").trim().ifBlank { "Muse" },
+            extraSummary = extra,
+            templateGate = !args.optBoolean("force", false),
+            dryRun = dryRun
+        )
+    }
+
+    /** Titik ketuk slider untuk nilai 0..1, menghormati orientasi track terkalibrasi. */
+    private fun sliderPointForValue(
+        slider: NormalizedRect,
+        value: Float
+    ): com.example.domain.NormalizedPoint {
+        val v = value.coerceIn(0f, 1f)
+        return if (slider.height > slider.width) {
+            // Slider tegak: nilai besar di atas.
+            com.example.domain.NormalizedPoint(
+                x = (slider.left + slider.right) * 0.5f,
+                y = slider.bottom - v * slider.height
+            )
+        } else {
+            com.example.domain.NormalizedPoint(
+                x = slider.left + v * slider.width,
+                y = (slider.top + slider.bottom) * 0.5f
+            )
+        }
+    }
+
+    /**
+     * set_brush: atur ukuran dan/atau opacity brush lewat slider yang SUDAH
+     * terkalibrasi. Marker null = ditolak jujur per bagian, koordinat tidak
+     * pernah ditebak. Hasil parsial dilaporkan apa adanya.
+     */
+    private suspend fun handleSetBrush(args: JSONObject): JSONObject {
+        val cal = host.getCalibration()
+        if (!cal.confirmedByUser) {
+            return textToolResult(
+                "DITOLAK: Kalibrasi belum dikonfirmasi pengguna. Tidak boleh mengetuk tombol game.",
+                isError = true
+            )
+        }
+        val hasSize = args.has("size") && !args.isNull("size")
+        val hasOpacity = args.has("opacity") && !args.isNull("opacity")
+        if (!hasSize && !hasOpacity) {
+            return textToolResult(
+                "DITOLAK: sertakan 'size' dan/atau 'opacity' (0.0..1.0). Contoh {\"size\":0.1,\"opacity\":0.85} untuk brush kecil arsir.",
+                isError = true
+            )
+        }
+        val applied = JSONObject()
+        val notApplied = JSONObject()
+        suspend fun applySlider(kind: String, slider: NormalizedRect?, value: Float, markerLabel: String) {
+            if (value.isNaN() || value !in 0f..1f) {
+                notApplied.put(kind, "nilai harus 0.0..1.0, diterima $value")
+                return
+            }
+            if (slider == null) {
+                notApplied.put(
+                    kind,
+                    "marker '$markerLabel' belum terkalibrasi (null). Minta pengguna menandainya di tab Kalibrasi lalu Konfirmasi & Simpan; koordinat tidak ditebak."
+                )
+                return
+            }
+            val point = sliderPointForValue(slider, value)
+            val verdict = SafetyGuard.checkToolTap(point, cal, toolName = markerLabel)
+            if (verdict is SafetyVerdict.Blocked) {
+                notApplied.put(kind, "DIBLOKIR SafetyGuard: ${verdict.reason}")
+                return
+            }
+            val res = host.tapNormalizedPoint(point, markerLabel)
+            if (res.isFailure) {
+                notApplied.put(kind, "gagal mengetuk slider: ${res.exceptionOrNull()?.message}")
+            } else {
+                applied.put(kind, value.toDouble())
+            }
+        }
+        if (hasSize) {
+            applySlider("size", cal.sizeSlider, args.optDouble("size", Double.NaN).toFloat(), "size_slider")
+        }
+        if (hasOpacity) {
+            applySlider("opacity", cal.opacitySlider, args.optDouble("opacity", Double.NaN).toFloat(), "opacity_slider")
+        }
+        val summary = JSONObject()
+            .put("tool", "set_brush")
+            .put("applied", applied)
+            .put("notApplied", notApplied)
+            .put(
+                "message",
+                when {
+                    notApplied.length() == 0 -> "Brush diatur: ${applied}."
+                    applied.length() == 0 -> "Tidak ada yang diatur; lihat notApplied."
+                    else -> "Sebagian diatur: applied=$applied, sisanya lihat notApplied."
+                }
+            )
+        return textToolResult(summary.toString(), isError = applied.length() == 0)
+    }
+
+    /**
+     * undo: ketuk tombol undo aplikasi target yang SUDAH terkalibrasi,
+     * [count] kali (1..10). Marker null = ditolak jujur, tidak menebak.
+     */
+    private suspend fun handleUndo(args: JSONObject): JSONObject {
+        val cal = host.getCalibration()
+        if (!cal.confirmedByUser) {
+            return textToolResult(
+                "DITOLAK: Kalibrasi belum dikonfirmasi pengguna. Tidak boleh mengetuk tombol game.",
+                isError = true
+            )
+        }
+        val point = cal.undoButton
+            ?: return textToolResult(
+                JSONObject()
+                    .put("tool", "undo")
+                    .put("undone", 0)
+                    .put("message", "DITOLAK: tombol undo belum terkalibrasi (marker null). Minta pengguna menandai tombol Undo aplikasi target di tab Kalibrasi lalu Konfirmasi & Simpan; koordinat tidak ditebak. Garis salah belum bisa di-undo dari MCP sampai marker itu ada.")
+                    .toString(),
+                isError = true
+            )
+        val verdict = SafetyGuard.checkToolTap(point, cal, toolName = "undo")
+        if (verdict is SafetyVerdict.Blocked) {
+            return textToolResult("DIBLOKIR SafetyGuard: ${verdict.reason}", isError = true)
+        }
+        val count = args.optInt("count", 1).coerceIn(1, 10)
+        var done = 0
+        var failure: String? = null
+        repeat(count) {
+            if (failure != null) return@repeat
+            val res = host.tapNormalizedPoint(point, "undo")
+            if (res.isFailure) {
+                failure = res.exceptionOrNull()?.message ?: "gagal mengetuk undo"
+            } else {
+                done++
+            }
+        }
+        val summary = JSONObject()
+            .put("tool", "undo")
+            .put("requested", count)
+            .put("undone", done)
+            .put(
+                "message",
+                if (failure == null) "Undo diketuk $done kali. Periksa canvas dengan capture_screen; satu ketuk biasanya membatalkan satu stroke/aksi terakhir aplikasi target."
+                else "Undo berhenti di $done dari $count: $failure"
+            )
+        return textToolResult(summary.toString(), isError = done == 0)
+    }
+
     /**
      * Pipeline bersama draw_strokes & hatch_region: validasi ketat per
      * potongan MAX_BATCH_STROKES, SafetyGuard per stroke, error template,
@@ -494,9 +747,27 @@ class McpBridgeEngine(
         dryRun: Boolean = false
     ): JSONObject {
         val activeBounds = cal.activeGridBounds()
-        val validStrokes = mutableListOf<com.example.domain.ValidatedStroke>()
-        val issues = mutableListOf<com.example.validation.ValidationIssue>()
+        // Laporan penolakan PER STROKE (index global sesuai urutan kiriman agent),
+        // bukan hanya jumlah: agent harus tahu stroke mana yang gugur dan kenapa,
+        // mis. batch 50 terkirim 36 diterima -> 14 entri rejectedStrokes beralasan.
+        data class Rejected(val index: Int, val region: String?, val stage: String, val reason: String)
+        val rejected = mutableListOf<Rejected>()
+        fun rejectedJson(): JSONArray = JSONArray(rejected.take(MAX_REJECTED_REPORT).map { r ->
+            JSONObject()
+                .put("index", r.index)
+                .put("region", r.region ?: JSONObject.NULL)
+                .put("stage", r.stage)
+                .put("reason", r.reason)
+        })
+        fun attachReport(summary: JSONObject): JSONObject = summary
+            .put("submitted", commands.size)
+            .put("rejectedCount", rejected.size)
+            .put("rejectedStrokes", rejectedJson())
+            .put("rejectedReportTruncated", rejected.size > MAX_REJECTED_REPORT)
+
+        val validStrokes = mutableListOf<Pair<Int, com.example.domain.ValidatedStroke>>()
         commands.chunked(StrokeValidator.MAX_BATCH_STROKES).forEachIndexed { chunkIdx, chunk ->
+            val offset = chunkIdx * StrokeValidator.MAX_BATCH_STROKES
             val validation = StrokeValidator.validateBatch(
                 commands = chunk,
                 macroFormsReady = macroReady,
@@ -504,32 +775,56 @@ class McpBridgeEngine(
                 idPrefix = "mcp$chunkIdx",
                 allowedGridBounds = activeBounds
             )
-            validStrokes.addAll(validation.validStrokes)
-            issues.addAll(validation.issues)
-        }
-        if (activeBounds != null && issues.isNotEmpty()) {
-            val details = issues.take(5).joinToString("; ") { it.message }
-            return textToolResult(
-                "DITOLAK validator (region aktif ${activeBounds.formatRange()}): $details",
-                isError = true
-            )
+            // id validator = "mcp<chunk>_<indexDalamChunk>"; petakan ke index global.
+            for (stroke in validation.validStrokes) {
+                val localIdx = stroke.id.substringAfterLast('_').toIntOrNull() ?: -1
+                validStrokes += (offset + localIdx) to stroke
+            }
+            for (issue in validation.issues) {
+                val globalIdx = if (issue.index >= 0) offset + issue.index else -1
+                rejected += Rejected(
+                    index = globalIdx,
+                    region = commands.getOrNull(globalIdx)?.region,
+                    stage = "validator",
+                    reason = issue.message
+                )
+            }
         }
         if (validStrokes.isEmpty()) {
-            val details = issues.take(5).joinToString("; ") { it.message }
-            return textToolResult("DITOLAK validator: $details", isError = true)
+            val summary = JSONObject()
+                .put("accepted", 0)
+                .put("message", "DITOLAK validator: tidak ada stroke valid; lihat rejectedStrokes per index.")
+            attachReport(summary)
+            extraSummary?.keys()?.forEach { key -> summary.put(key, extraSummary.get(key)) }
+            return textToolResult(summary.toString(), isError = true)
         }
 
         // Periksa SafetyGuard keras per stroke (zona terlarang, luar canvas, internalOnly, region aktif)
-        val safeStrokes = validStrokes.filter { s ->
-            SafetyGuard.checkStroke(s, cal) is SafetyVerdict.Allowed
+        val safePairs = mutableListOf<Pair<Int, com.example.domain.ValidatedStroke>>()
+        for ((globalIdx, stroke) in validStrokes) {
+            when (val verdict = SafetyGuard.checkStroke(stroke, cal)) {
+                is SafetyVerdict.Allowed -> safePairs += globalIdx to stroke
+                is SafetyVerdict.Blocked -> rejected += Rejected(
+                    index = globalIdx,
+                    region = stroke.decision.region,
+                    stage = "safety_guard",
+                    reason = verdict.reason
+                )
+            }
         }
+        val safeStrokes = safePairs.map { it.second }
         if (safeStrokes.isEmpty()) {
-            val sampleReason = (SafetyGuard.checkStroke(validStrokes.first(), cal) as? SafetyVerdict.Blocked)?.reason
-                ?: "Melanggar batas canvas atau zona terlarang."
-            return textToolResult("DIBLOKIR SafetyGuard: $sampleReason", isError = true)
+            val summary = JSONObject()
+                .put("accepted", 0)
+                .put("blockedBySafetyGuard", rejected.count { it.stage == "safety_guard" })
+                .put("message", "DIBLOKIR SafetyGuard: semua stroke melanggar; lihat rejectedStrokes per index.")
+            attachReport(summary)
+            extraSummary?.keys()?.forEach { key -> summary.put(key, extraSummary.get(key)) }
+            return textToolResult(summary.toString(), isError = true)
         }
 
-        val blockedCount = validStrokes.size - safeStrokes.size
+        val blockedCount = rejected.count { it.stage == "safety_guard" }
+        val validationIssueCount = rejected.count { it.stage == "validator" }
         // Error template dihitung SEBELUM submit (sesudah submit plan aktif sudah
         // memuat stroke baru, jadi "before" akan salah).
         val templateGuide = host.getTemplateGuide()
@@ -545,6 +840,14 @@ class McpBridgeEngine(
         if (templateGate && templateGuide != null && templateErrors != null &&
             templateErrors.second > templateErrors.first
         ) {
+            for ((globalIdx, stroke) in safePairs) {
+                rejected += Rejected(
+                    index = globalIdx,
+                    region = stroke.decision.region,
+                    stage = "template",
+                    reason = "batch menaikkan error template (${templateErrors.first} -> ${templateErrors.second}), kemungkinan area keepWhite"
+                )
+            }
             val summary = JSONObject()
                 .put("accepted", 0)
                 .put("templateGuideActive", true)
@@ -556,6 +859,7 @@ class McpBridgeEngine(
                     "DITOLAK template: arsir menaikkan error (${templateErrors.first} -> ${templateErrors.second}), " +
                         "kemungkinan mengarsir area keepWhite. Periksa get_template_guide, atau kirim force=true bila memang disengaja."
                 )
+            attachReport(summary)
             extraSummary?.keys()?.forEach { key -> summary.put(key, extraSummary.get(key)) }
             return textToolResult(summary.toString(), isError = true)
         }
@@ -564,9 +868,9 @@ class McpBridgeEngine(
                 .put("dryRun", true)
                 .put("accepted", safeStrokes.size)
                 .put("blockedBySafetyGuard", blockedCount)
-                .put("validationIssues", issues.size)
+                .put("validationIssues", validationIssueCount)
                 .put("regionLabel", cal.regionSummaryLabel())
-                .put("message", "Simulasi saja: ${safeStrokes.size} garis arsir valid, tidak digambar.")
+                .put("message", "Simulasi saja: ${safeStrokes.size} garis valid, tidak digambar.")
             if (templateGuide != null && templateErrors != null) {
                 summary.put("templateGuideActive", true)
                     .put("templateErrorBefore", templateErrors.first.toDouble())
@@ -574,15 +878,18 @@ class McpBridgeEngine(
             } else {
                 summary.put("templateGuideActive", false)
             }
+            attachReport(summary)
             extraSummary?.keys()?.forEach { key -> summary.put(key, extraSummary.get(key)) }
             return textToolResult(summary.toString(), isError = false)
         }
         val submitRes = host.submitValidatedStrokes(safeStrokes, replacePlan, label)
         return if (submitRes.isFailure) {
-            textToolResult(
-                "Gagal menjalankan stroke: ${submitRes.exceptionOrNull()?.message}",
-                isError = true
-            )
+            val summary = JSONObject()
+                .put("accepted", 0)
+                .put("message", "Gagal menjalankan stroke: ${submitRes.exceptionOrNull()?.message}")
+            attachReport(summary)
+            extraSummary?.keys()?.forEach { key -> summary.put(key, extraSummary.get(key)) }
+            textToolResult(summary.toString(), isError = true)
         } else {
             if (reply.isNotEmpty()) {
                 host.addAgentChatReply(agentName, reply.take(600))
@@ -600,9 +907,10 @@ class McpBridgeEngine(
                     }
                 }
                 .put("blockedBySafetyGuard", blockedCount)
-                .put("validationIssues", issues.size)
+                .put("validationIssues", validationIssueCount)
                 .put("regionLabel", cal.regionSummaryLabel())
                 .put("message", submitRes.getOrThrow())
+            attachReport(summary)
             extraSummary?.keys()?.forEach { key -> summary.put(key, extraSummary.get(key)) }
             textToolResult(summary.toString(), isError = false)
         }

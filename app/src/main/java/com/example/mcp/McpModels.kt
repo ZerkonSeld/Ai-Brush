@@ -219,7 +219,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "tap_tool",
-                    description = "Mengetuk HANYA tombol alat gambar yang aman dan sudah terkalibrasi (pencil, color_panel, black_color, size_slider, atau canvas_point). Memblokir keras Submit, Go Back, Sampah, Toko, tombol berbayar, dan semua zona terlarang.",
+                    description = "Mengetuk HANYA tombol alat gambar yang aman dan sudah terkalibrasi (pencil, color_panel, black_color, size_slider, opacity_slider, undo, atau canvas_point). Marker null = ditolak jujur, koordinat tidak ditebak. Untuk ukuran+opacity sekaligus pakai set_brush; untuk undo berulang pakai tool undo. Memblokir keras Submit, Go Back, Sampah, Toko, tombol berbayar, dan semua zona terlarang.",
                     properties = JSONObject()
                         .put(
                             "tool",
@@ -232,6 +232,8 @@ object McpToolDefinitions {
                                         .put("color_panel")
                                         .put("black_color")
                                         .put("size_slider")
+                                        .put("opacity_slider")
+                                        .put("undo")
                                         .put("canvas_point")
                                 )
                         )
@@ -239,7 +241,7 @@ object McpToolDefinitions {
                             "value",
                             JSONObject()
                                 .put("type", "number")
-                                .put("description", "Opsional 0..1 khusus untuk size_slider.")
+                                .put("description", "Opsional 0..1 khusus untuk size_slider/opacity_slider.")
                         )
                         .put(
                             "x",
@@ -259,7 +261,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "draw_strokes",
-                    description = "Menggambar batch stroke tervalidasi pada grid semantik 50x50 di dalam canvas yang sudah dikonfirmasi pengguna. Memblokir otomatis zona terlarang (Submit, Go Back, Sampah, Toko) serta scaffold internal.",
+                    description = "Menggambar batch stroke tervalidasi pada grid semantik 50x50 di dalam canvas yang sudah dikonfirmasi pengguna. Memblokir otomatis zona terlarang (Submit, Go Back, Sampah, Toko) serta scaffold internal. Respons SELALU memuat submitted, accepted, rejectedCount, dan rejectedStrokes [{index,region,stage,reason}] per stroke yang gugur (stage: validator/safety_guard/template) — bila 50 terkirim 36 diterima, 14 sisanya terdaftar beralasan di sana.",
                     properties = JSONObject()
                         .put(
                             "label",
@@ -409,6 +411,42 @@ object McpToolDefinitions {
                                 .put("description", "true untuk mengganti rencana preview, false untuk menambahkan.")
                         ),
                     required = listOf("polygon", "region", "reason")
+                )
+            )
+            put(
+                tool(
+                    name = "trace_template",
+                    description = "TRACE ARSIRAN BERTINGKAT dari gambar acuan/template aktif: aplikasi membaca value map + flow get_template_guide, lalu mengarsir otomatis gelap rapat, terang renggang, keepWhite kosong, arah mengikuti flow bentuk (rambut/jenggot/jubah). Ini jalur paling realistis: agent tidak mengetik koordinat. dry_run DEFAULT true = hitung dulu (generatedStrokes, bands per tingkat, error template, rejectedStrokes) tanpa menggambar; panggil lagi dry_run=false untuk menggambar. Sebelum menggambar set brush kecil via set_brush {\"size\":0.1}. Melewati StrokeValidator + SafetyGuard + region aktif; batch yang menaikkan error template ditolak kecuali force=true. Tanpa template aktif ditolak jujur (minta pengguna menempel gambar acuan di Studio). Contoh: {\"dry_run\":true,\"max_strokes\":600} lalu {\"dry_run\":false,\"max_strokes\":600,\"reply\":\"Trace template dijalankan\"}",
+                    properties = JSONObject()
+                        .put("dry_run", JSONObject().put("type", "boolean").put("description", "Default true: simulasi/hitung saja. false = benar-benar menggambar."))
+                        .put("max_strokes", JSONObject().put("type", "integer").put("description", "Batas stroke trace (default 600, maks 1200). Kelebihan membuat spacing diperlebar otomatis dan dilaporkan spacingScaled, bukan memotong diam-diam."))
+                        .put("min_value", JSONObject().put("type", "number").put("description", "Sel value di bawah ini dikosongkan/keepWhite (default 0.12). Turunkan untuk arsir area sangat terang."))
+                        .put("width_grid", JSONObject().put("type", "number").put("description", "Ketebalan garis grid 0.1..2 (default 0.3)."))
+                        .put("force", JSONObject().put("type", "boolean").put("description", "true = tetap gambar walau error template naik (default false)."))
+                        .put("replace_plan", JSONObject().put("type", "boolean").put("description", "true untuk mengganti rencana preview."))
+                        .put("label", JSONObject().put("type", "string").put("description", "Label singkat batch."))
+                        .put("reply", JSONObject().put("type", "string").put("description", "Balasan teks singkat opsional untuk composer chat pill."))
+                        .put("agent_name", JSONObject().put("type", "string").put("description", "Nama agent pengirim (default: Muse).")),
+                    required = emptyList()
+                )
+            )
+            put(
+                tool(
+                    name = "set_brush",
+                    description = "Mengatur ukuran dan/atau opacity brush aplikasi target lewat slider yang SUDAH terkalibrasi pengguna. size/opacity 0.0..1.0 (arsir rapi: size kecil mis. 0.1). Marker slider null = bagian itu ditolak jujur di notApplied dengan instruksi kalibrasi, koordinat TIDAK ditebak; hasil parsial dilaporkan applied vs notApplied. Cek brushToolsCalibrated di get_calibration dulu. Contoh: {\"size\":0.1,\"opacity\":0.85}",
+                    properties = JSONObject()
+                        .put("size", JSONObject().put("type", "number").put("description", "Ukuran brush 0.0..1.0 sepanjang track slider ukuran terkalibrasi."))
+                        .put("opacity", JSONObject().put("type", "number").put("description", "Opacity brush 0.0..1.0 sepanjang track slider opacity terkalibrasi.")),
+                    required = emptyList()
+                )
+            )
+            put(
+                tool(
+                    name = "undo",
+                    description = "Mengetuk tombol undo aplikasi target yang SUDAH terkalibrasi pengguna, count kali (1..10, default 1) — untuk membatalkan stroke salah tanpa menghapus canvas. Marker undo null = ditolak jujur dengan instruksi menandai tombol Undo di tab Kalibrasi; koordinat tidak ditebak. Sesudah undo periksa canvas dengan capture_screen. Contoh: {\"count\":3}",
+                    properties = JSONObject()
+                        .put("count", JSONObject().put("type", "integer").put("description", "Jumlah ketuk undo 1..10 (default 1).")),
+                    required = emptyList()
                 )
             )
             put(

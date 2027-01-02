@@ -1300,4 +1300,136 @@ class ExampleRobolectricTest {
         assertTrue(list.contains("hatch_region"))
         assertTrue(list.contains("ARSIR MATEMATIS"))
     }
+
+    @Test
+    fun `trace_template bertingkat set_brush undo dan laporan penolakan per stroke`() = runTest {
+        // Template sintetis: kiri hitam pekat, tengah abu, kanan putih.
+        val w = 300; val h = 200
+        val argb = IntArray(w * h) { i ->
+            when {
+                i % w < w / 3 -> 0xFF101010.toInt()
+                i % w < 2 * w / 3 -> 0xFF909090.toInt()
+                else -> 0xFFFFFFFF.toInt()
+            }
+        }
+        val guide = com.example.composition.TemplateGuide.fromField(
+            com.example.composition.HighResField.fromArgb(argb, w, h), "Acuan trace"
+        )
+
+        // Generator murni: gelap lebih rapat dari terang, keepWhite kosong.
+        val trace = com.example.composition.TemplateTrace.generate(guide, maxStrokes = 600)
+        assertTrue("trace harus menghasilkan stroke", trace.commands.isNotEmpty())
+        assertTrue("sel putih harus dikosongkan", trace.keepWhiteCells > 0)
+        assertTrue(
+            "tidak ada stroke di sepertiga kanan putih: " +
+                trace.commands.flatMap { it.points }.maxOf { it.x },
+            trace.commands.all { cmd -> cmd.points.all { it.x <= 34f } }
+        )
+        val darkBand = trace.bands.firstOrNull { it.label.startsWith("gelap") }
+        val lightBand = trace.bands.firstOrNull { it.label.contains("terang") || it.label == "sedang" }
+        assertNotNull("band gelap harus ada: ${trace.bands}", darkBand)
+        if (lightBand != null) {
+            assertTrue(
+                "spacing gelap (${darkBand!!.spacing}) harus lebih rapat dari terang (${lightBand.spacing})",
+                darkBand.spacing < lightBand.spacing
+            )
+        }
+
+        var submitted: List<ValidatedStroke> = emptyList()
+        val taps = mutableListOf<Pair<NormalizedPoint, String>>()
+        var calibration = CalibrationMap(
+            canvas = NormalizedRect(0f, 0f, 1f, 1f), confirmedByUser = true,
+            sizeSlider = NormalizedRect(0.1f, 0.9f, 0.4f, 0.93f),
+            opacitySlider = NormalizedRect(0.5f, 0.9f, 0.8f, 0.93f),
+            undoButton = NormalizedPoint(0.92f, 0.08f)
+        )
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = calibration
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String): Result<String> {
+                taps += point to toolName
+                return Result.success("ok")
+            }
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String): Result<String> {
+                submitted = strokes
+                return Result.success("ok")
+            }
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+            override fun getTemplateGuide() = guide
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        fun call(name: String, args: String) =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}"
+
+        // dry_run default: menghitung, TIDAK menggambar, error template turun.
+        val dryResp = engine.handleJsonRpc(call("trace_template", "{}"))!!
+        assertTrue("dryResp=$dryResp", dryResp.contains("dryRun"))
+        assertTrue("dryResp=$dryResp", dryResp.contains("generatedStrokes"))
+        assertTrue("dryResp=$dryResp", dryResp.contains("bands"))
+        assertTrue("dry_run tidak boleh submit", submitted.isEmpty())
+
+        // dry_run=false: benar-benar submit arsiran bertingkat.
+        val drawResp = engine.handleJsonRpc(call("trace_template", "{\"dry_run\":false}"))!!
+        assertTrue("drawResp=$drawResp", submitted.isNotEmpty())
+        assertTrue("drawResp=$drawResp", drawResp.contains("rejectedStrokes"))
+
+        // set_brush: size 0.1 -> x di 10% track; opacity 0.85 -> 85% track.
+        val brushResp = engine.handleJsonRpc(call("set_brush", "{\"size\":0.1,\"opacity\":0.85}"))!!
+        assertTrue("brushResp=$brushResp", brushResp.contains("applied"))
+        val sizeTap = taps.firstOrNull { it.second == "size_slider" }?.first
+        val opacityTap = taps.firstOrNull { it.second == "opacity_slider" }?.first
+        assertNotNull(sizeTap); assertNotNull(opacityTap)
+        assertEquals(0.13f, sizeTap!!.x, 0.01f)
+        assertEquals(0.755f, opacityTap!!.x, 0.01f)
+
+        // undo: 3 ketuk ke marker undo.
+        taps.clear()
+        val undoResp = engine.handleJsonRpc(call("undo", "{\"count\":3}"))!!
+        assertTrue("undoResp=$undoResp", undoResp.contains("\"undone\":3"))
+        assertEquals(3, taps.count { it.second == "undo" })
+
+        // NEGATIVE marker null: jujur menolak, tidak menebak koordinat, tidak mengetuk.
+        calibration = CalibrationMap(canvas = NormalizedRect(0f, 0f, 1f, 1f), confirmedByUser = true)
+        taps.clear()
+        val noBrush = engine.handleJsonRpc(call("set_brush", "{\"size\":0.1,\"opacity\":0.5}"))!!
+        assertTrue("noBrush=$noBrush", noBrush.contains("notApplied"))
+        assertTrue("noBrush=$noBrush", noBrush.contains("belum terkalibrasi"))
+        assertTrue("tidak boleh mengetuk tanpa marker", taps.isEmpty())
+        val noUndo = engine.handleJsonRpc(call("undo", "{}"))!!
+        assertTrue("noUndo=$noUndo", noUndo.contains("belum terkalibrasi"))
+        assertTrue(taps.isEmpty())
+
+        // Laporan penolakan per stroke: batch 50, 14 rusak -> 36 diterima,
+        // 14 entri rejectedStrokes ber-index dan beralasan (kasus Claude).
+        calibration = CalibrationMap(canvas = NormalizedRect(0f, 0f, 1f, 1f), confirmedByUser = true)
+        val strokesJson = (0 until 50).joinToString(",") { i ->
+            if (i < 36) {
+                "{\"region\":\"rambut\",\"targetValue\":0.9,\"directionDeg\":90,\"reason\":\"stroke valid\",\"points\":[[${5 + i % 10},10],[${5 + i % 10},30]]}"
+            } else {
+                // targetValue di luar 0..1 -> gugur validator.
+                "{\"region\":\"rusak\",\"targetValue\":2.5,\"directionDeg\":90,\"reason\":\"sengaja rusak\",\"points\":[[10,10],[10,30]]}"
+            }
+        }
+        val batchResp = engine.handleJsonRpc(call("draw_strokes", "{\"strokes\":[$strokesJson]}"))!!
+        assertTrue("batchResp=$batchResp", batchResp.contains("\"submitted\":50"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("\"accepted\":36"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("\"rejectedCount\":14"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("rejectedStrokes"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("\"index\":49"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("validator"))
+        assertEquals(36, submitted.size)
+
+        // tools/list memuat tool baru + petunjuk dry_run/set_brush.
+        val list = engine.handleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
+        )!!
+        assertTrue(list.contains("trace_template"))
+        assertTrue(list.contains("set_brush"))
+        assertTrue(list.contains("rejectedStrokes"))
+    }
 }

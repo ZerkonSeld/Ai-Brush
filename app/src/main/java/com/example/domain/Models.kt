@@ -144,6 +144,10 @@ data class CalibrationMap(
     val colorPanel: NormalizedPoint? = null,
     val blackColor: NormalizedPoint? = null,
     val sizeSlider: NormalizedRect? = null,
+    /** Slider opacity brush terkalibrasi pengguna; null = belum terdeteksi, jangan menebak. */
+    val opacitySlider: NormalizedRect? = null,
+    /** Tombol undo aplikasi target terkalibrasi pengguna; null = belum terdeteksi. */
+    val undoButton: NormalizedPoint? = null,
     val forbiddenZones: List<NormalizedRect> = emptyList(),
     val confirmedByUser: Boolean = false,
     val sourceWidth: Int = 0,
@@ -246,6 +250,15 @@ fun CalibrationMap.autoConfirmedIfReasonable(): CalibrationMap =
  */
 fun CalibrationMap.mergedWithScan(scanned: CalibrationMap): CalibrationMap =
     scanned.autoConfirmedIfReasonable().copy(
+        // Marker alat yang sudah dikalibrasi pengguna tidak boleh hilang hanya
+        // karena scan baru tidak mendeteksinya (scan hanya menemukan canvas).
+        pencil = scanned.pencil ?: pencil,
+        colorPanel = scanned.colorPanel ?: colorPanel,
+        blackColor = scanned.blackColor ?: blackColor,
+        sizeSlider = scanned.sizeSlider ?: sizeSlider,
+        opacitySlider = scanned.opacitySlider ?: opacitySlider,
+        undoButton = scanned.undoButton ?: undoButton,
+        forbiddenZones = if (scanned.forbiddenZones.isNotEmpty()) scanned.forbiddenZones else forbiddenZones,
         drawRegionEnabled = drawRegionEnabled,
         allowedDrawRegion = allowedDrawRegion
     )

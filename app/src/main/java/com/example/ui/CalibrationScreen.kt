@@ -71,7 +71,10 @@ private enum class EditTarget(val label: String) {
     FORBIDDEN("Zona Terlarang"),
     PENCIL("Pensil"),
     COLOR_PANEL("Panel Warna"),
-    BLACK("Hitam")
+    BLACK("Hitam"),
+    SIZE_SLIDER("Slider Ukuran"),
+    OPACITY_SLIDER("Slider Opacity"),
+    UNDO("Undo")
 }
 
 private enum class CanvasCorner { NONE, TL, TR, BL, BR, MOVE }
@@ -82,6 +85,7 @@ fun CalibrationScreen(
     onPickScreenshot: (android.net.Uri) -> Unit,
     onUpdateCanvas: (NormalizedRect) -> Unit,
     onUpdateMarker: (String, NormalizedPoint?) -> Unit,
+    onUpdateSliderRect: (String, NormalizedRect?) -> Unit = { _, _ -> },
     onAddForbiddenZone: (NormalizedRect) -> Unit,
     onClearForbiddenZones: () -> Unit,
     onApplyRobloxPreset: () -> Unit,
@@ -102,12 +106,14 @@ fun CalibrationScreen(
     var draftCanvasRect by remember { mutableStateOf<NormalizedRect?>(null) }
     var draftForbiddenRect by remember { mutableStateOf<NormalizedRect?>(null) }
     var draftRegionRect by remember { mutableStateOf<NormalizedRect?>(null) }
+    var draftSliderRect by remember { mutableStateOf<NormalizedRect?>(null) }
 
     // Selalu baca nilai terbaru tanpa merestart pointerInput di tengah-tengah gesture drag!
     val latestCanvas by rememberUpdatedState(uiState.calibration.canvas)
     val latestScreenRegion by rememberUpdatedState(uiState.calibration.screenAllowedDrawRect())
     val latestOnUpdateCanvas by rememberUpdatedState(onUpdateCanvas)
     val latestOnUpdateMarker by rememberUpdatedState(onUpdateMarker)
+    val latestOnUpdateSliderRect by rememberUpdatedState(onUpdateSliderRect)
     val latestOnAddForbidden by rememberUpdatedState(onAddForbiddenZone)
     val latestOnSetCustomRegion by rememberUpdatedState(onSetCustomDrawRegionScreen)
 
@@ -251,6 +257,9 @@ fun CalibrationScreen(
                                         EditTarget.PENCIL -> latestOnUpdateMarker("pencil", NormalizedPoint(nx, ny))
                                         EditTarget.COLOR_PANEL -> latestOnUpdateMarker("colorPanel", NormalizedPoint(nx, ny))
                                         EditTarget.BLACK -> latestOnUpdateMarker("blackColor", NormalizedPoint(nx, ny))
+                                        EditTarget.UNDO -> latestOnUpdateMarker("undoButton", NormalizedPoint(nx, ny))
+                                        EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER ->
+                                            draftSliderRect = NormalizedRect(nx, ny, nx, ny)
                                     }
                                 },
                                 onDrag = { change, _ ->
@@ -371,6 +380,15 @@ fun CalibrationScreen(
                                         EditTarget.PENCIL -> latestOnUpdateMarker("pencil", NormalizedPoint(nx, ny))
                                         EditTarget.COLOR_PANEL -> latestOnUpdateMarker("colorPanel", NormalizedPoint(nx, ny))
                                         EditTarget.BLACK -> latestOnUpdateMarker("blackColor", NormalizedPoint(nx, ny))
+                                        EditTarget.UNDO -> latestOnUpdateMarker("undoButton", NormalizedPoint(nx, ny))
+                                        EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER -> {
+                                            draftSliderRect = NormalizedRect(
+                                                left = minOf(startNorm.x, nx),
+                                                top = minOf(startNorm.y, ny),
+                                                right = maxOf(startNorm.x, nx),
+                                                bottom = maxOf(startNorm.y, ny)
+                                            )
+                                        }
                                     }
                                 },
                                 onDragEnd = {
@@ -400,6 +418,19 @@ fun CalibrationScreen(
                                             }
                                             draftForbiddenRect = null
                                         }
+                                        EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER -> {
+                                            draftSliderRect?.let { r ->
+                                                // Track slider boleh tipis di satu sumbu, tapi
+                                                // sumbu panjangnya harus cukup untuk nilai 0..1.
+                                                if (r.width >= 0.04f || r.height >= 0.04f) {
+                                                    latestOnUpdateSliderRect(
+                                                        if (activeTarget == EditTarget.SIZE_SLIDER) "sizeSlider" else "opacitySlider",
+                                                        r
+                                                    )
+                                                }
+                                            }
+                                            draftSliderRect = null
+                                        }
                                         else -> Unit
                                     }
                                     startRect = null
@@ -410,6 +441,7 @@ fun CalibrationScreen(
                                     draftCanvasRect = null
                                     draftForbiddenRect = null
                                     draftRegionRect = null
+                                    draftSliderRect = null
                                     startRect = null
                                     dragCorner = CanvasCorner.NONE
                                 }
@@ -546,6 +578,32 @@ fun CalibrationScreen(
                                 center = Offset(p.x * size.width, p.y * size.height)
                             )
                         }
+                        // Track slider ukuran (biru) & opacity (ungu) + draft seretan.
+                        listOfNotNull(
+                            (draftSliderRect?.takeIf { activeTarget == EditTarget.SIZE_SLIDER } ?: cal.sizeSlider)
+                                ?.let { it to Color(0xFF2563EB) },
+                            (draftSliderRect?.takeIf { activeTarget == EditTarget.OPACITY_SLIDER } ?: cal.opacitySlider)
+                                ?.let { it to Color(0xFF7C3AED) }
+                        ).forEach { (r, color) ->
+                            drawRect(
+                                color = color,
+                                topLeft = Offset(r.left * size.width, r.top * size.height),
+                                size = Size(r.width * size.width, r.height * size.height),
+                                style = Stroke(width = 4f)
+                            )
+                        }
+                        cal.undoButton?.let { p ->
+                            drawCircle(
+                                color = Color(0xFFD97706),
+                                radius = 14f,
+                                center = Offset(p.x * size.width, p.y * size.height)
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = 6f,
+                                center = Offset(p.x * size.width, p.y * size.height)
+                            )
+                        }
                         cal.blackColor?.let { p ->
                             drawCircle(
                                 color = Color(0xFF17171C),
@@ -665,6 +723,9 @@ fun CalibrationScreen(
                             "Seret kotak di dalam canvas untuk membatasi area gambar agent (default: seluruh canvas)."
                         }
                         EditTarget.FORBIDDEN -> "Seret untuk mengunci kotak tombol terlarang (${uiState.calibration.forbiddenZones.size})."
+                        EditTarget.SIZE_SLIDER -> "Seret kotak mengikuti track slider UKURAN brush (dari nilai terkecil ke terbesar). Agent mengatur ukuran lewat set_brush."
+                        EditTarget.OPACITY_SLIDER -> "Seret kotak mengikuti track slider OPACITY brush. Agent mengatur opacity lewat set_brush."
+                        EditTarget.UNDO -> "Ketuk/seret untuk menandai tombol UNDO aplikasi target. Agent mengetuknya lewat tool undo."
                         EditTarget.CANVAS -> "Seret 4 sudut hijau, geser dalam kotak, atau pakai slider presisi."
                         else -> "Ketuk/seret untuk menandai '${activeTarget.label}'."
                     },
@@ -689,14 +750,28 @@ fun CalibrationScreen(
                             Text("Hapus Zona")
                         }
                     }
-                    EditTarget.PENCIL, EditTarget.COLOR_PANEL, EditTarget.BLACK -> {
+                    EditTarget.PENCIL, EditTarget.COLOR_PANEL, EditTarget.BLACK, EditTarget.UNDO -> {
                         val key = when (activeTarget) {
                             EditTarget.PENCIL -> "pencil"
                             EditTarget.COLOR_PANEL -> "colorPanel"
+                            EditTarget.UNDO -> "undoButton"
                             else -> "blackColor"
                         }
                         OutlinedButton(
                             onClick = { onUpdateMarker(key, null) },
+                            modifier = Modifier.testTag("clear_marker_button")
+                        ) {
+                            Text("Set null")
+                        }
+                    }
+                    EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER -> {
+                        OutlinedButton(
+                            onClick = {
+                                onUpdateSliderRect(
+                                    if (activeTarget == EditTarget.SIZE_SLIDER) "sizeSlider" else "opacitySlider",
+                                    null
+                                )
+                            },
                             modifier = Modifier.testTag("clear_marker_button")
                         ) {
                             Text("Set null")
@@ -732,6 +807,8 @@ fun CalibrationScreen(
                     DetectionRow("Panel Warna", cal.colorPanel?.let { "%.2f, %.2f".format(it.x, it.y) })
                     DetectionRow("Warna Hitam", cal.blackColor?.let { "%.2f, %.2f".format(it.x, it.y) })
                     DetectionRow("Slider Ukuran", cal.sizeSlider?.let { "%.2f..%.2f".format(it.left, it.right) })
+                    DetectionRow("Slider Opacity", cal.opacitySlider?.let { "%.2f..%.2f".format(it.left, it.right) })
+                    DetectionRow("Tombol Undo", cal.undoButton?.let { "%.2f, %.2f".format(it.x, it.y) })
                     DetectionRow(
                         label = "Konfirmasi",
                         value = if (cal.confirmedByUser) "Tersimpan & dikonfirmasi" else "Belum dikonfirmasi"

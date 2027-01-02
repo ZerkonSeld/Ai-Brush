@@ -215,6 +215,7 @@ fun AiBrushApp(
                     onPickScreenshot = viewModel::loadAndAnalyzeScreenshot,
                     onUpdateCanvas = viewModel::updateCanvasRect,
                     onUpdateMarker = viewModel::updateMarker,
+                    onUpdateSliderRect = viewModel::updateSliderRect,
                     onAddForbiddenZone = viewModel::addForbiddenZone,
                     onClearForbiddenZones = viewModel::clearForbiddenZones,
                     onApplyRobloxPreset = viewModel::applyRobloxSpeedDrawPreset,

@@ -302,6 +302,27 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
                 "pencil" -> st.calibration.copy(pencil = clamped, confirmedByUser = false)
                 "colorPanel" -> st.calibration.copy(colorPanel = clamped, confirmedByUser = false)
                 "blackColor" -> st.calibration.copy(blackColor = clamped, confirmedByUser = false)
+                "undoButton" -> st.calibration.copy(undoButton = clamped, confirmedByUser = false)
+                else -> st.calibration
+            }
+            st.copy(calibration = updated)
+        }
+    }
+
+    /** Kotak track slider brush (ukuran/opacity) hasil seret pengguna di tab Kalibrasi. */
+    fun updateSliderRect(kind: String, rect: NormalizedRect?) {
+        val clamped = rect?.let {
+            NormalizedRect(
+                left = minOf(it.left, it.right).coerceIn(0f, 0.98f),
+                top = minOf(it.top, it.bottom).coerceIn(0f, 0.98f),
+                right = maxOf(it.left, it.right).coerceIn(0.02f, 1f),
+                bottom = maxOf(it.top, it.bottom).coerceIn(0.02f, 1f)
+            )
+        }
+        _uiState.update { st ->
+            val updated = when (kind) {
+                "sizeSlider" -> st.calibration.copy(sizeSlider = clamped, confirmedByUser = false)
+                "opacitySlider" -> st.calibration.copy(opacitySlider = clamped, confirmedByUser = false)
                 else -> st.calibration
             }
             st.copy(calibration = updated)

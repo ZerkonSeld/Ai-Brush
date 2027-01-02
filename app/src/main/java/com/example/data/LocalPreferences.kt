@@ -56,6 +56,8 @@ class LocalPreferences(context: Context) {
             colorPanel = readPoint(KEY_COLOR_PANEL),
             blackColor = readPoint(KEY_BLACK_COLOR),
             sizeSlider = readRect(KEY_SIZE_SLIDER),
+            opacitySlider = readRect(KEY_OPACITY_SLIDER),
+            undoButton = readPoint(KEY_UNDO_BUTTON),
             forbiddenZones = readRectList(KEY_FORBIDDEN_ZONES),
             confirmedByUser = true,
             drawRegionEnabled = prefs.getBoolean(KEY_DRAW_REGION_ENABLED, false),
@@ -72,6 +74,8 @@ class LocalPreferences(context: Context) {
         writePoint(editor, KEY_COLOR_PANEL, map.colorPanel)
         writePoint(editor, KEY_BLACK_COLOR, map.blackColor)
         writeRect(editor, KEY_SIZE_SLIDER, map.sizeSlider)
+        writeRect(editor, KEY_OPACITY_SLIDER, map.opacitySlider)
+        writePoint(editor, KEY_UNDO_BUTTON, map.undoButton)
         writeRectList(editor, KEY_FORBIDDEN_ZONES, map.forbiddenZones)
         editor.putBoolean(KEY_DRAW_REGION_ENABLED, map.drawRegionEnabled)
         writeRect(editor, KEY_DRAW_REGION_RECT, map.allowedDrawRegion)
@@ -86,6 +90,8 @@ class LocalPreferences(context: Context) {
             .remove(KEY_COLOR_PANEL)
             .remove(KEY_BLACK_COLOR)
             .remove(KEY_SIZE_SLIDER)
+            .remove(KEY_OPACITY_SLIDER)
+            .remove(KEY_UNDO_BUTTON)
             .remove(KEY_FORBIDDEN_ZONES)
             .remove(KEY_DRAW_REGION_ENABLED)
             .remove(KEY_DRAW_REGION_RECT)
@@ -149,6 +155,8 @@ class LocalPreferences(context: Context) {
         private const val KEY_COLOR_PANEL = "cal_color_panel"
         private const val KEY_BLACK_COLOR = "cal_black_color"
         private const val KEY_SIZE_SLIDER = "cal_size_slider"
+        private const val KEY_OPACITY_SLIDER = "cal_opacity_slider"
+        private const val KEY_UNDO_BUTTON = "cal_undo_button"
         private const val KEY_FORBIDDEN_ZONES = "cal_forbidden_zones"
         private const val KEY_DRAW_REGION_ENABLED = "cal_draw_region_enabled"
         private const val KEY_DRAW_REGION_RECT = "cal_draw_region_rect"
