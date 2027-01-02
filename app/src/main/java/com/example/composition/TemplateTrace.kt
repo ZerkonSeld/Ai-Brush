@@ -148,6 +148,10 @@ object TemplateTrace {
 
         val segmentsBeforeMerge = commands.size
         commands = mergeCollinear(commands)
+        // KETAT keepWhite: potong setiap garis di batas area putih template.
+        // Merge segmen dan ujung garis tidak boleh menyeberang area putih;
+        // yang digambar hanya area bukan putih, sisanya benar-benar kosong.
+        commands = strictClipNonWhite(commands, guide, threshold, bounds)
         val (lbX, lbY) = letterboxScales(canvasAspect)
         if (lbX != 1f || lbY != 1f) {
             commands = commands.map { cmd ->
@@ -308,10 +312,17 @@ object TemplateTrace {
             c in 0 until cells && r in 0 until cells &&
                 guide.cellValue[r * cells + c] >= threshold
         val out = mutableListOf<RawStrokeCommand>()
-        fun seg(x1: Float, y1: Float, x2: Float, y2: Float) {
+        fun seg(x1: Float, y1: Float, x2: Float, y2: Float, cx: Float, cy: Float) {
             if (bounds != null && !bounds.contains((x1 + x2) / 2f, (y1 + y2) / 2f)) return
+            // Geser masuk ke sel gelap: titik kontur tidak boleh jatuh di sel putih.
+            val inset = minOf(0.06f, cellSize * 0.2f)
+            fun toward(x: Float, y: Float): GridPoint {
+                val dx = cx - x; val dy = cy - y
+                val len = kotlin.math.hypot(dx, dy).coerceAtLeast(0.001f)
+                return GridPoint(x + dx / len * inset, y + dy / len * inset)
+            }
             out += RawStrokeCommand(
-                points = listOf(GridPoint(x1, y1), GridPoint(x2, y2)),
+                points = listOf(toward(x1, y1), toward(x2, y2)),
                 phase = "CONTOUR", region = "trace-kontur",
                 targetValue = 0.9f, directionDeg = 0f,
                 reason = "kontur siluet template (digambar pertama)",
@@ -323,10 +334,11 @@ object TemplateTrace {
         for (r in 0 until cells) for (c in 0 until cells) {
             if (!dark(c, r)) continue
             val x0 = c * cellSize; val y0 = r * cellSize; val x1 = x0 + cellSize; val y1 = y0 + cellSize
-            if (!dark(c, r - 1)) seg(x0, y0, x1, y0)
-            if (!dark(c, r + 1)) seg(x0, y1, x1, y1)
-            if (!dark(c - 1, r)) seg(x0, y0, x0, y1)
-            if (!dark(c + 1, r)) seg(x1, y0, x1, y1)
+            val ccx = (x0 + x1) / 2f; val ccy = (y0 + y1) / 2f
+            if (!dark(c, r - 1)) seg(x0, y0, x1, y0, ccx, ccy)
+            if (!dark(c, r + 1)) seg(x0, y1, x1, y1, ccx, ccy)
+            if (!dark(c - 1, r)) seg(x0, y0, x0, y1, ccx, ccy)
+            if (!dark(c + 1, r)) seg(x1, y0, x1, y1, ccx, ccy)
         }
         return out
     }
@@ -473,7 +485,7 @@ object TemplateTrace {
                         }
                         val x0 = c * cellSize; val x1 = (end + 1) * cellSize
                         val midX = (x0 + x1) / 2f
-                        val half = maxOf((x1 - x0) / 2f, 0.45f)
+                        val half = ((x1 - x0) / 2f - 0.01f).coerceAtLeast(0.1f)
                         out += RawStrokeCommand(
                             points = listOf(
                                 GridPoint((midX - half).coerceIn(0f, 50f), cy),
@@ -489,6 +501,60 @@ object TemplateTrace {
                         c = end + 1
                     }
                 }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Potong ketat semua stroke ke area BUKAN putih template: sampel rapat
+     * 0.05 grid sepanjang garis, hanya run di sel value >= [threshold]
+     * (dan di dalam [bounds]) yang dipertahankan. Garis tidak pernah
+     * menyeberang keepWhite, termasuk hasil merge segmen dan kontur.
+     */
+    fun strictClipNonWhite(
+        commands: List<RawStrokeCommand>,
+        guide: TemplateGuide,
+        threshold: Float = MIN_VALUE,
+        bounds: GridRegionBounds? = null
+    ): List<RawStrokeCommand> {
+        val cells = TemplateGuide.CELLS
+        val cellSize = 50f / cells
+        fun valid(x: Float, y: Float): Boolean {
+            if (x < 0f || x >= 50f || y < 0f || y >= 50f) return false
+            if (bounds != null && !bounds.contains(x, y)) return false
+            val c = (x / cellSize).toInt().coerceIn(0, cells - 1)
+            val r = (y / cellSize).toInt().coerceIn(0, cells - 1)
+            return guide.cellValue[r * cells + c] >= threshold
+        }
+        val out = mutableListOf<RawStrokeCommand>()
+        for (cmd in commands) {
+            if (cmd.points.size < 2) continue
+            for (i in 0 until cmd.points.size - 1) {
+                val a = cmd.points[i]; val b = cmd.points[i + 1]
+                val len = kotlin.math.hypot(b.x - a.x, b.y - a.y)
+                if (len < 0.01f) continue
+                val steps = maxOf(1, (len / 0.05f).toInt())
+                var runStart: GridPoint? = null
+                var lastValid: GridPoint? = null
+                fun flush() {
+                    val st = runStart; val en = lastValid
+                    if (st != null && en != null &&
+                        kotlin.math.hypot(en.x - st.x, en.y - st.y) >= 0.4f) {
+                        out += cmd.copy(points = listOf(st, en))
+                    }
+                    runStart = null; lastValid = null
+                }
+                for (k in 0..steps) {
+                    val t = k.toFloat() / steps
+                    val x = a.x + (b.x - a.x) * t
+                    val y = a.y + (b.y - a.y) * t
+                    if (valid(x, y)) {
+                        if (runStart == null) runStart = GridPoint(x, y)
+                        lastValid = GridPoint(x, y)
+                    } else flush()
+                }
+                flush()
             }
         }
         return out

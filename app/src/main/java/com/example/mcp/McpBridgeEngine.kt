@@ -61,7 +61,7 @@ class McpBridgeEngine(
                         "serverInfo",
                         JSONObject()
                             .put("name", "ai-brush-mcp")
-                            .put("version", "1.8.4")
+                            .put("version", "1.8.5")
                     )
                     .put(
                         "instructions",
@@ -610,7 +610,7 @@ class McpBridgeEngine(
             )
         }
         val widthGrid = args.optDouble("width_grid", 0.35).toFloat().coerceIn(0.1f, 2f)
-        val commands = hatch.segments.map { segment ->
+        var commands = hatch.segments.map { segment ->
             com.example.domain.RawStrokeCommand(
                 points = segment,
                 phase = "SHADING",
@@ -625,11 +625,30 @@ class McpBridgeEngine(
                 smoothing = if (mode == "curve") false else null
             )
         }
+        // KETAT keepWhite: bila template aktif, potong arsir di batas area
+        // putih template (kecuali force=true). Garis tidak menyeberang putih.
+        var keepWhiteClipped = 0
+        val activeGuide = host.getTemplateGuide()
+        if (activeGuide != null && !args.optBoolean("force", false)) {
+            val before = commands.size
+            commands = com.example.composition.TemplateTrace.strictClipNonWhite(
+                commands, activeGuide,
+                com.example.composition.TemplateTrace.MIN_VALUE, cal.activeGridBounds()
+            )
+            keepWhiteClipped = before - commands.size
+            if (commands.isEmpty()) {
+                return textToolResult(
+                    "DITOLAK: seluruh arsir berada di area putih (keepWhite) template '${activeGuide.name}', tidak ada yang digambar. Pindahkan poligon ke area bukan putih, atau force=true bila memang disengaja.",
+                    isError = true
+                )
+            }
+        }
         val label = args.optString("label", "Arsir $region").ifBlank { "Arsir $region" }
         val extra = JSONObject()
             .put("tool", "hatch_region")
             .put("mode", mode)
-            .put("generatedLines", hatch.segments.size)
+            .put("generatedLines", commands.size)
+            .put("keepWhiteClippedLines", keepWhiteClipped)
             .put("angleDeg", hatch.angleDegUsed.toDouble())
             .put("spacing", hatch.spacingUsed.toDouble())
             .put("truncatedAtMaxLines", hatch.truncated)
@@ -1522,7 +1541,8 @@ class McpBridgeEngine(
         }
         val extra = JSONObject()
             .put("tool", "erase_region")
-            .put("generatedLines", hatch.segments.size)
+            .put("generatedLines", commands.size)
+            .put("keepWhiteClippedLines", keepWhiteClipped)
             .put("spacing", hatch.spacingUsed.toDouble())
             .put("profileStatus", profileStatus)
         val result = executeStrokeCommands(

@@ -1975,7 +1975,7 @@ class ExampleRobolectricTest {
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
         )!!
         assertTrue(init.contains("listChanged"))
-        assertTrue(init.contains("1.8.4"))
+        assertTrue(init.contains("1.8.5"))
         val list = engine.handleJsonRpc(
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
         )!!
@@ -2175,6 +2175,52 @@ class ExampleRobolectricTest {
         )
         assertTrue("cap kecil membuang band: ${capped.bands}",
             capped.bands.all { it.strokeCount > 0 })
+
+        // KETAT keepWhite: garis putih pemisah di tengah gradien, tidak ada
+        // titik stroke (disampel rapat) yang jatuh di sel putih, garis
+        // dipotong di batas putih bukan menyeberang.
+        val stripeValues = values.copyOf()
+        for (r in 0 until cells) for (c in cells * 2 / 5 until cells * 3 / 5) {
+            stripeValues[r * cells + c] = 0f
+        }
+        val stripeGuide = com.example.composition.TemplateGuide(
+            "Stripe", 1L, FloatArray(2500), stripeValues, flows, 1f
+        )
+        val stripeTrace = com.example.composition.TemplateTrace.generate(
+            stripeGuide, maxStrokes = 900, levels = 6, includeContour = true
+        )
+        assertTrue(stripeTrace.commands.isNotEmpty())
+        for (cmd in stripeTrace.commands) {
+            for (i in 0 until cmd.points.size - 1) {
+                val a = cmd.points[i]; val b = cmd.points[i + 1]
+                val steps = maxOf(1, (kotlin.math.hypot(b.x - a.x, b.y - a.y) / 0.05f).toInt())
+                for (k in 0..steps) {
+                    val x = a.x + (b.x - a.x) * k / steps
+                    val y = a.y + (b.y - a.y) * k / steps
+                    val c = (x / (50f / cells)).toInt().coerceIn(0, cells - 1)
+                    val r = (y / (50f / cells)).toInt().coerceIn(0, cells - 1)
+                    assertTrue(
+                        "titik stroke di sel keepWhite ($x,$y) sel $c,$r",
+                        stripeValues[r * cells + c] >= com.example.composition.TemplateTrace.MIN_VALUE
+                    )
+                }
+            }
+        }
+        // strictClip langsung: garis menyeberang putih dipotong jadi dua sisi.
+        val crossing = com.example.composition.TemplateTrace.strictClipNonWhite(
+            listOf(com.example.domain.RawStrokeCommand(
+                points = listOf(
+                    com.example.domain.GridPoint(5f, 25f),
+                    com.example.domain.GridPoint(45f, 25f)
+                ),
+                phase = "SHADING", region = "tes", targetValue = 0.8f,
+                directionDeg = 0f, reason = "garis menyeberang putih"
+            )), stripeGuide
+        )
+        assertTrue("garis menyeberang harus terpotong: $crossing", crossing.size >= 2)
+        assertTrue(crossing.none { cmd ->
+            cmd.points.any { it.x in 20f..30f }
+        })
 
         // Sumber HD 1600px: garis detail tipis 8px harus tertangkap sel
         // 100x100 (di 50x50 garis ini tercampur hilang).
