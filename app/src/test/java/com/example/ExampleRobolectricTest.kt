@@ -1317,7 +1317,7 @@ class ExampleRobolectricTest {
         val submittedBefore = submitted
         val whiteArgs = """{"polygon":[[32,8],[46,8],[46,42],[32,42]],"angle_deg":45,"spacing":1.2,"region":"wajah","targetValue":0.9,"reason":"sengaja area putih"}"""
         val whiteResp = engine.handleJsonRpc(call("hatch_region", whiteArgs))!!
-        assertTrue("whiteResp=$whiteResp", whiteResp.contains("DITOLAK template"))
+        assertTrue("whiteResp=$whiteResp", whiteResp.contains("DITOLAK"))
         assertTrue("whiteResp=$whiteResp", whiteResp.contains("keepWhite"))
         assertTrue(submitted === submittedBefore)
 

@@ -270,7 +270,7 @@ object TemplateTrace {
                     if (used[j]) continue
                     val o = segs[j]
                     if (o.cmd.phase != cur.cmd.phase) continue
-                    if (abs((o.cmd.targetValue ?: 0f) - (cur.cmd.targetValue ?: 0f)) > 0.15f) continue
+                    if (abs((o.cmd.targetValue ?: 0f) - (cur.cmd.targetValue ?: 0f)) > 0.08f) continue
                     if (abs(o.ux * cur.uy - o.uy * cur.ux) > 0.17f) continue // >~10 derajat
                     if (abs(o.offset - cur.offset) > 0.35f) continue
                     val gap = maxOf(o.t0 - t1, t0 - o.t1)
@@ -531,7 +531,7 @@ object TemplateTrace {
                     if (used[j]) continue
                     val o = commands[j]
                     if (o.phase != commands[i].phase) continue
-                    if (kotlin.math.abs((o.targetValue ?: 0f) - (commands[i].targetValue ?: 0f)) > 0.2f) continue
+                    if (kotlin.math.abs((o.targetValue ?: 0f) - (commands[i].targetValue ?: 0f)) > 0.08f) continue
                     val head = pts.first(); val tail = pts.last()
                     val oh = o.points.first(); val ot = o.points.last()
                     when {
