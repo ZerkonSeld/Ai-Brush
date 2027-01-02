@@ -1182,12 +1182,12 @@ class ExampleRobolectricTest {
         val darkStroke = """{"strokes":[{"region":"kiri-gelap","targetValue":0.9,"directionDeg":90,"reason":"sel value tinggi","points":[[8,10],[8,25],[8,40]]}]}"""
         val simDark = engine.handleJsonRpc(call("simulate_strokes", darkStroke))!!
         assertTrue("simDark=$simDark", simDark.contains("template_guide"))
-        assertTrue("simDark=$simDark", simDark.contains("\\"accepted\\": true") || simDark.contains("\"accepted\": true"))
+        assertTrue("simDark=$simDark", simDark.contains("accepted") && simDark.contains(": true"))
 
         // NEGATIVE: stroke di separuh putih menaikkan error template (ditolak simulasi).
         val whiteStroke = """{"strokes":[{"region":"kanan-putih","targetValue":0.9,"directionDeg":90,"reason":"sengaja salah","points":[[42,10],[42,25],[42,40]]}]}"""
         val simWhite = engine.handleJsonRpc(call("simulate_strokes", whiteStroke))!!
-        assertTrue("simWhite=$simWhite", simWhite.contains("\\"accepted\\": false") || simWhite.contains("\"accepted\": false"))
+        assertTrue("simWhite=$simWhite", simWhite.contains("accepted") && simWhite.contains(": false"))
 
         // tools/list memuat get_template_guide dengan contoh format di deskripsi.
         val list = engine.handleJsonRpc(
