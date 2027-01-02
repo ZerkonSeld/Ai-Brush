@@ -1806,4 +1806,82 @@ class ExampleRobolectricTest {
         assertTrue(com.example.execution.WindowOcclusion.occludesCanvas(listOf(target, floating), canvas))
         assertTrue(!com.example.execution.WindowOcclusion.occludesCanvas(listOf(target), canvas))
     }
+
+    @Test
+    fun `regresi kleki simulate garis biasa aspect piksel tools list ujung stroke`() = runTest {
+        val host = object : com.example.mcp.McpHostBridge {
+            // Canvas ternormalisasi w/h = 0.8/0.675 = 1.185 (kasus Claude),
+            // layar 1080x2400 -> aspek piksel harus ~0.53, bukan 1.185.
+            override fun getCalibration() = CalibrationMap(
+                canvas = NormalizedRect(0.1f, 0.1f, 0.9f, 0.775f), confirmedByUser = true,
+                undoButton = NormalizedPoint(0.9f, 0.95f)
+            )
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String) = Result.success("ok $toolName")
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String) =
+                Result.success("ok")
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+            override fun getScreenSizePx() = 1080 to 2400
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        fun call(name: String, args: String) =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}"
+
+        // 1) Satu garis biasa tanpa field keputusan: diterima simulasi.
+        val sim = engine.handleJsonRpc(call("simulate_strokes", "{\"strokes\":[{\"points\":[[10,10],[40,10]]}]}"))!!
+        assertTrue("sim=$sim", !sim.contains("Tidak ada stroke valid"))
+        assertTrue("sim=$sim", sim.contains("rejectedCount"))
+        // normalized juga jalan.
+        val simN = engine.handleJsonRpc(call("simulate_strokes",
+            "{\"coordinate_space\":\"normalized\",\"strokes\":[{\"points\":[[0.2,0.2],[0.8,0.2]]}]}"))!!
+        assertTrue("simN=$simN", !simN.contains("Tidak ada stroke valid"))
+        // NEGATIVE: titik di luar grid ditolak DENGAN alasan per stroke.
+        val simBad = engine.handleJsonRpc(call("simulate_strokes", "{\"strokes\":[{\"points\":[[10,10],[99,10]]}]}"))!!
+        assertTrue("simBad=$simBad", simBad.contains("rejectedStrokes") && simBad.contains("keluar dari grid"))
+
+        // 3) Aspek piksel ~0.53.
+        val cal = engine.handleJsonRpc(call("get_calibration", "{}"))!!
+        val calText = org.json.JSONObject(cal).getJSONObject("result").getJSONArray("content")
+            .getJSONObject(0).getString("text")
+        val aspect = org.json.JSONObject(calText).getDouble("canvasAspectWidthOverHeight")
+        assertEquals(0.533, aspect, 0.01)
+
+        // 2) press undo terkalibrasi jalan (bukan canvas_point).
+        val undoResp = engine.handleJsonRpc(call("press", "{\"name\":\"undo\"}"))!!
+        assertTrue("undoResp=$undoResp", undoResp.contains("ok"))
+
+        // 5) tools/list memuat set_brush + undo dengan skema.
+        val list = engine.handleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
+        )!!
+        val tools = org.json.JSONObject(list).getJSONObject("result").getJSONArray("tools")
+        val names = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }
+        assertTrue("tools=$names", names.contains("set_brush") && names.contains("undo"))
+        for (i in 0 until tools.length()) {
+            val t = tools.getJSONObject(i)
+            if (t.getString("name") in listOf("set_brush", "undo")) {
+                assertTrue(t.has("inputSchema"))
+                assertTrue(t.getJSONObject("inputSchema").has("properties"))
+            }
+        }
+
+        // 4) Smoothing mempertahankan ujung lingkaran tertutup persis.
+        val circle = (0..16).map { i ->
+            val a = i * 2 * Math.PI / 16
+            com.example.domain.GridPoint(25f + 10f * kotlin.math.cos(a).toFloat(), 25f + 10f * kotlin.math.sin(a).toFloat())
+        }
+        val smoothed = com.example.execution.StrokeStabilizer.smooth(circle, iterations = 1, minSpacingGrid = 0.45f, maxPoints = 24)
+        assertEquals(circle.first().x, smoothed.first().x, 0.001f)
+        assertEquals(circle.first().y, smoothed.first().y, 0.001f)
+        assertEquals(circle.last().x, smoothed.last().x, 0.001f)
+        assertEquals(circle.last().y, smoothed.last().y, 0.001f)
+        // Titik kedua tidak melompat jauh dari ujung (q segmen pertama ada).
+        val gap = kotlin.math.hypot(smoothed[1].x - smoothed[0].x, smoothed[1].y - smoothed[0].y)
+        assertTrue("gap ujung=$gap", gap < 3.0f)
+    }
 }

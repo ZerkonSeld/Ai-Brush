@@ -55,13 +55,13 @@ class McpBridgeEngine(
                     .put("protocolVersion", McpServerState.PROTOCOL_VERSION)
                     .put(
                         "capabilities",
-                        JSONObject().put("tools", JSONObject().put("listChanged", false))
+                        JSONObject().put("tools", JSONObject().put("listChanged", true))
                     )
                     .put(
                         "serverInfo",
                         JSONObject()
                             .put("name", "ai-brush-mcp")
-                            .put("version", "1.6.6")
+                            .put("version", "1.7.8")
                     )
                 successResponse(id, result).toString()
             }
@@ -85,6 +85,25 @@ class McpBridgeEngine(
         }
     }
 
+    /** Rasio canvas dalam PIKSEL layar: rect ternormalisasi dikali ukuran layar. */
+    private fun canvasAspect(canvas: NormalizedRect?): Any {
+        if (canvas == null || canvas.height <= 0f) return JSONObject.NULL
+        val screen = host.getScreenSizePx()
+        return if (screen != null && screen.second > 0) {
+            (canvas.width * screen.first) / (canvas.height * screen.second).toDouble()
+        } else {
+            (canvas.width / canvas.height).toDouble()
+        }
+    }
+
+    private fun canvasSizePx(canvas: NormalizedRect?): Any {
+        val screen = host.getScreenSizePx() ?: return JSONObject.NULL
+        if (canvas == null) return JSONObject.NULL
+        return JSONObject()
+            .put("width", (canvas.width * screen.first).toDouble())
+            .put("height", (canvas.height * screen.second).toDouble())
+    }
+
     private suspend fun dispatchTool(name: String, args: JSONObject): JSONObject {
         return when (name) {
             "get_calibration" -> {
@@ -98,7 +117,9 @@ class McpBridgeEngine(
                     .put("readyForExecution", cal.isReadyForExecution)
                     .put("accessibilityConnected", host.isAccessibilityConnected())
                     .put("canvas", cal.canvas?.toJson() ?: JSONObject.NULL)
-                    .put("canvasAspectWidthOverHeight", cal.canvas?.let { if (it.height > 0f) (it.width / it.height).toDouble() else JSONObject.NULL } ?: JSONObject.NULL)
+                    .put("canvasAspectWidthOverHeight", canvasAspect(cal.canvas))
+                    .put("screenSizePx", host.getScreenSizePx()?.let { JSONObject().put("width", it.first).put("height", it.second) } ?: JSONObject.NULL)
+                    .put("canvasSizePx", canvasSizePx(cal.canvas))
                     .put("coordinateSpaces", JSONArray(listOf("grid50 (default 0..50)", "normalized (desimal 0..1, rasio canvas dipertahankan)", "grid100 (0..100)", "grid1000 (0..1000 halus)")))
                     .put("drawRegionEnabled", cal.drawRegionEnabled)
                     .put("drawRegionLabel", cal.regionSummaryLabel())
@@ -265,13 +286,56 @@ class McpBridgeEngine(
                 val strokesArr = args.optJSONArray("strokes")
                     ?: return@dispatchTool textToolResult("DITOLAK: field 'strokes' wajib.", isError = true)
                 val envelope = JSONObject().put("phase", "SHADING").put("diagnosis", "Simulasi MCP").put("strokes", strokesArr)
+                if (args.has("smoothing") && !args.isNull("smoothing")) {
+                    envelope.put("smoothing", args.optBoolean("smoothing", true))
+                }
                 val parsed = TolerantStrokeParser.parse(envelope.toString())
                 if (parsed !is ParseResult.Success) {
-                    return@dispatchTool textToolResult("Parse error", isError = true)
+                    return@dispatchTool textToolResult("Parse error: ${(parsed as? ParseResult.Failure)?.error}", isError = true)
                 }
-                val validation = StrokeValidator.validateBatch(parsed.envelope.strokes, macroFormsReady = true, allowInternalScaffold = false)
+                val simSpace = args.optString("coordinate_space", "grid50").trim().lowercase()
+                val simScale = coordinateScale(simSpace)
+                    ?: return@dispatchTool textToolResult(
+                        "DITOLAK: coordinate_space '$simSpace' tidak dikenal. Pakai grid50 (default), normalized (0..1), grid100, atau grid1000.",
+                        isError = true
+                    )
+                // Simulasi garis biasa TANPA field keputusan lengkap tetap valid:
+                // isi default keputusan (region/target/arah dari titik/alasan)
+                // supaya agent bisa menguji satu garis sederhana.
+                val simCommands = parsed.envelope.strokes.map { cmd ->
+                    val scaled = if (simScale == 1f) cmd.points else cmd.points.map {
+                        com.example.domain.GridPoint(it.x * simScale, it.y * simScale)
+                    }
+                    val dir = cmd.directionDeg ?: run {
+                        val a = scaled.firstOrNull(); val b = scaled.lastOrNull()
+                        if (a != null && b != null) Math.toDegrees(kotlin.math.atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())).toFloat() else 0f
+                    }
+                    cmd.copy(
+                        points = scaled,
+                        phase = cmd.phase ?: "SHADING",
+                        region = cmd.region?.takeIf { it.isNotBlank() } ?: "simulasi",
+                        targetValue = cmd.targetValue ?: 0.8f,
+                        directionDeg = dir,
+                        reason = cmd.reason?.takeIf { it.trim().length >= 4 } ?: "simulasi stroke agent"
+                    )
+                }
+                val validation = StrokeValidator.validateBatch(simCommands, macroFormsReady = true, allowInternalScaffold = false)
                 if (validation.validStrokes.isEmpty()) {
-                    return@dispatchTool textToolResult("Tidak ada stroke valid untuk disimulasikan", isError = true)
+                    val reasons = validation.issues.joinToString("; ") { "[${it.index}] ${it.message}" }
+                    return@dispatchTool textToolResult(
+                        JSONObject()
+                            .put("accepted", false)
+                            .put("submitted", simCommands.size)
+                            .put("rejectedCount", validation.issues.size)
+                            .put("rejectedStrokes", JSONArray(validation.issues.take(MAX_REJECTED_REPORT).map { issue ->
+                                JSONObject().put("index", issue.index)
+                                    .put("region", simCommands.getOrNull(issue.index)?.region ?: JSONObject.NULL)
+                                    .put("stage", "validator").put("reason", issue.message)
+                            }))
+                            .put("message", "Tidak ada stroke valid untuk disimulasikan: $reasons")
+                            .toString(2),
+                        isError = true
+                    )
                 }
                 val plan = host.getActivePlan()
                 val guide = host.getTemplateGuide()
@@ -280,14 +344,15 @@ class McpBridgeEngine(
                 val current = com.example.composition.StrokeSimulator.rasterize(com.example.composition.DarknessGrid(), plan?.executableStrokes ?: emptyList())
                 val commit = com.example.composition.StrokeSimulator.tryCommit(current, target, validation.validStrokes)
                 val summary = JSONObject().put("accepted", commit.accepted).put("errorBefore", commit.errorBefore.toDouble()).put("errorAfter", commit.errorAfter.toDouble()).put("reason", commit.reason)
-                    .put("submitted", parsed.envelope.strokes.size)
+                    .put("submitted", simCommands.size)
+                    .put("coordinateSpace", simSpace)
                     .put("rejectedCount", validation.issues.size)
                     .put(
                         "rejectedStrokes",
                         JSONArray(validation.issues.take(MAX_REJECTED_REPORT).map { issue ->
                             JSONObject()
                                 .put("index", issue.index)
-                                .put("region", parsed.envelope.strokes.getOrNull(issue.index)?.region ?: JSONObject.NULL)
+                                .put("region", simCommands.getOrNull(issue.index)?.region ?: JSONObject.NULL)
                                 .put("stage", "validator")
                                 .put("reason", issue.message)
                         })

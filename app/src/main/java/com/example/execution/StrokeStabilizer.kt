@@ -38,8 +38,10 @@ object StrokeStabilizer {
                     x = (0.25f * p0.x + 0.75f * p1.x).coerceIn(0f, 50f),
                     y = (0.25f * p0.y + 0.75f * p1.y).coerceIn(0f, 50f)
                 )
-                if (i > 0) next.add(q)
-                if (i < current.lastIndex - 1) next.add(r)
+                // Sertakan q/r segmen pertama & terakhir juga: membuangnya
+                // memotong ujung garis dan membuka celah lingkaran tertutup.
+                next.add(q)
+                next.add(r)
             }
             next.add(current.last())
             current = decimate(next, minSpacingGrid)

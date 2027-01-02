@@ -205,6 +205,8 @@ interface McpHostBridge {
     fun readScreenTexts(): List<String> = emptyList()
     /** Indikator MCP/Funnel untuk agent/pengguna. */
     fun getMcpIndicator(): String = "MCP:?"
+    /** Ukuran layar fisik piksel (width, height) untuk rasio canvas piksel. */
+    fun getScreenSizePx(): Pair<Int, Int>? = null
 
 }
 
@@ -238,7 +240,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "tap_tool",
-                    description = "Mengetuk HANYA tombol alat gambar yang aman dan sudah terkalibrasi (pencil, color_panel, black_color, size_slider, opacity_slider, undo, atau canvas_point). Marker null = ditolak jujur, koordinat tidak ditebak. Untuk ukuran+opacity sekaligus pakai set_brush; untuk undo berulang pakai tool undo. Memblokir keras Submit, Go Back, Sampah, Toko, tombol berbayar, dan semua zona terlarang.",
+                    description = "Mengetuk HANYA tombol alat gambar yang aman dan sudah terkalibrasi (pencil, color_panel, black_color, size_slider, opacity_slider, undo, atau canvas_point). Marker null = ditolak jujur, koordinat tidak ditebak. canvas_point HANYA titik di dalam canvas, BUKAN untuk tombol UI di luar canvas (undo/panel) — untuk tombol pakai press {name} atau tool undo/set_brush. Untuk ukuran+opacity sekaligus pakai set_brush; untuk undo berulang pakai tool undo. Memblokir keras Submit, Go Back, Sampah, Toko, tombol berbayar, dan semua zona terlarang.",
                     properties = JSONObject()
                         .put(
                             "tool",
@@ -650,13 +652,15 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "simulate_strokes",
-                    description = "Menguji batch stroke pada simulasi grid internal untuk memverifikasi apakah error MSE turun nyata sebelum dikomit ke canvas nyata.",
+                    description = "Menguji batch stroke pada simulasi grid internal untuk memverifikasi apakah error MSE turun nyata sebelum dikomit ke canvas nyata. Garis biasa tanpa field keputusan lengkap DITERIMA (default region/targetValue/directionDeg/reason diisi aplikasi); coordinate_space sama dengan draw_strokes (grid50 default, normalized, grid100, grid1000); smoothing=false mempertahankan titik. Penolakan selalu memuat rejectedStrokes beralasan. Contoh satu garis: {\"strokes\":[{\"points\":[[10,10],[40,10]]}]}",
                     properties = JSONObject().put(
                         "strokes",
                         JSONObject()
                             .put("type", "array")
-                            .put("description", "Daftar perintah stroke grid 50x50 yang akan disimulasikan.")
-                    ),
+                            .put("description", "Daftar perintah stroke yang akan disimulasikan; minimal points per stroke, field keputusan opsional di simulasi.")
+                    )
+                        .put("coordinate_space", JSONObject().put("type", "string").put("enum", JSONArray().put("grid50").put("normalized").put("grid100").put("grid1000")).put("description", "Ruang koordinat, sama dengan draw_strokes."))
+                        .put("smoothing", JSONObject().put("type", "boolean").put("description", "Default true. false = titik dipertahankan apa adanya.")),
                     required = listOf("strokes")
                 )
             )

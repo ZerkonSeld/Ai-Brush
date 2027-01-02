@@ -76,9 +76,15 @@ class LocalMcpServer(
                     val client = try {
                         sock.accept()
                     } catch (_: Exception) {
-                        break
+                        if (sock.isClosed) break else continue
                     }
-                    launch { handleClient(client) }
+                    launch {
+                        try {
+                            handleClient(client)
+                        } catch (_: Exception) {
+                            try { client.close() } catch (_: Exception) {}
+                        }
+                    }
                 }
             }
             Result.success(Unit)
@@ -222,8 +228,18 @@ class LocalMcpServer(
             }
             val rawBody = String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8)
 
-            val responseJson = engine.handleJsonRpc(rawBody) { toolName ->
-                _state.update { it.copy(requestCount = it.requestCount + 1, lastToolName = toolName) }
+            val responseJson = try {
+                engine.handleJsonRpc(rawBody) { toolName ->
+                    _state.update { it.copy(requestCount = it.requestCount + 1, lastToolName = toolName) }
+                }
+            } catch (e: Exception) {
+                // Jangan diam menutup socket: agent melihat server tidak
+                // merespons. Balas error JSON-RPC yang jelas.
+                JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("id", JSONObject.NULL)
+                    .put("error", JSONObject().put("code", -32603).put("message", "Internal error: ${e.message ?: e.javaClass.simpleName}"))
+                    .toString()
             }
 
             if (responseJson == null) {

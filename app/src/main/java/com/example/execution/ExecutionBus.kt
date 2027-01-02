@@ -196,6 +196,11 @@ object ExecutionBus {
             return cal
         }
         override fun getExecutionStatus(): ExecutionStatus = _status.value
+        override fun getScreenSizePx(): Pair<Int, Int>? {
+            val ctx = appContext ?: return null
+            val m = ctx.resources.displayMetrics
+            return if (m.widthPixels > 0 && m.heightPixels > 0) m.widthPixels to m.heightPixels else null
+        }
         override fun getActivePlan(): ExecutionPlan? = _activePlan.value
         override fun isAccessibilityConnected(): Boolean = _serviceConnected.value
 
@@ -222,7 +227,7 @@ object ExecutionBus {
             return if (ok) {
                 Result.success("Berhasil mengetuk '$toolName' di (${"%.2f".format(point.x)}, ${"%.2f".format(point.y)}).")
             } else {
-                Result.failure(IllegalStateException("OS menolak gesture tap pada '$toolName'."))
+                Result.failure(IllegalStateException("OS menolak gesture tap pada '$toolName'. Untuk tombol UI di luar canvas pakai press {name} / undo / set_brush terkalibrasi, bukan canvas_point."))
             }
         }
 

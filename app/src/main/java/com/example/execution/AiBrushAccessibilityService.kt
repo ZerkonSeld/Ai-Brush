@@ -564,9 +564,11 @@ class AiBrushAccessibilityService : AccessibilityService() {
         val sx = (point.x.coerceIn(0f, 1f) * metrics.widthPixels.toFloat().coerceAtLeast(1f))
         val sy = (point.y.coerceIn(0f, 1f) * metrics.heightPixels.toFloat().coerceAtLeast(1f))
         return suspendCancellableCoroutine { cont ->
-            val path = Path().apply { moveTo(sx, sy) }
+            // Path titik tunggal (panjang nol) sering dibatalkan OS; beri
+            // segmen sangat pendek agar gesture tap valid.
+            val path = Path().apply { moveTo(sx, sy); lineTo(sx + 1f, sy + 1f) }
             val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0L, 65L))
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, 80L))
                 .build()
             val accepted = dispatchGesture(
                 gesture,
@@ -1008,12 +1010,13 @@ class AiBrushAccessibilityService : AccessibilityService() {
         screenH: Float,
         durationScale: Float
     ): Boolean = suspendCancellableCoroutine { cont ->
-        val smoothed = StrokeStabilizer.smooth(
-            points = stroke.points,
-            iterations = if (stroke.points.size > 24) 0 else 1,
-            minSpacingGrid = 0.30f,
-            maxPoints = 56
-        )
+        // Titik sudah divalidasi/dihaluskan validator; menghaluskan ulang di
+        // sini memotong ujung garis (celah lingkaran/hidung). Pertahankan
+        // titik apa adanya, hanya batasi jumlah dengan ujung tetap utuh.
+        val smoothed = if (stroke.points.size <= 96) stroke.points else {
+            val stride = (stroke.points.size + 95) / 96
+            stroke.points.filterIndexed { i, _ -> i % stride == 0 || i == stroke.points.lastIndex }
+        }
         if (smoothed.size < 2) {
             cont.resume(false)
             return@suspendCancellableCoroutine
@@ -1024,6 +1027,13 @@ class AiBrushAccessibilityService : AccessibilityService() {
             val sx = (canvas.left + (pt.x / 50f) * canvas.width) * screenW
             val sy = (canvas.top + (pt.y / 50f) * canvas.height) * screenH
             if (idx == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
+        }
+        // Dwell ujung: ulangi titik akhir agar sentuhan tidak terangkat
+        // sebelum ujung garis teregister aplikasi target.
+        smoothed.lastOrNull()?.let { pt ->
+            val sx = (canvas.left + (pt.x / 50f) * canvas.width) * screenW
+            val sy = (canvas.top + (pt.y / 50f) * canvas.height) * screenH
+            path.lineTo(sx, sy)
         }
 
         val pathLen = StrokeStabilizer.pathLength(smoothed)
