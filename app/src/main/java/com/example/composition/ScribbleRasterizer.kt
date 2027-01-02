@@ -39,6 +39,67 @@ object ScribbleRasterizer {
         return pixels
     }
 
+    /**
+     * Render heatmap Error Grid 10x10 di atas kertas studio untuk mode perbandingan Error Grid.
+     */
+    fun renderErrorGridHeatmap(
+        currentGrid: DarknessGrid,
+        targetGrid: DarknessGrid,
+        width: Int = 800,
+        height: Int = 800
+    ): IntArray {
+        val pixels = IntArray(width * height) { PAPER_COLOR }
+        val cellW = width / 10f
+        val cellH = height / 10f
+
+        for (gy in 0 until 10) {
+            for (gx in 0 until 10) {
+                val box = com.example.domain.RegionBox(
+                    id = "R_${gx * 5}_${gy * 5}",
+                    minX = gx * 5,
+                    minY = gy * 5,
+                    maxX = ((gx + 1) * 5).coerceAtMost(50),
+                    maxY = ((gy + 1) * 5).coerceAtMost(50)
+                )
+                val curMean = currentGrid.regionMean(box)
+                val tgtMean = targetGrid.regionMean(box)
+                val deficit = (tgtMean - curMean).coerceIn(-1f, 1f)
+
+                val heatColor = when {
+                    deficit <= 0.02f -> 0x2D6A4F // VerifiedGreen
+                    deficit <= 0.15f -> 0x9C5D0E // HonestAmber
+                    else -> 0xC84331             // VermilionAccent
+                }
+
+                val x0 = (gx * cellW).toInt().coerceIn(0, width - 1)
+                val x1 = ((gx + 1) * cellW).toInt().coerceIn(x0 + 1, width)
+                val y0 = (gy * cellH).toInt().coerceIn(0, height - 1)
+                val y1 = ((gy + 1) * cellH).toInt().coerceIn(y0 + 1, height)
+
+                val sr = (heatColor ushr 16) and 0xFF
+                val sg = (heatColor ushr 8) and 0xFF
+                val sb = heatColor and 0xFF
+                val alpha = (0.28f + kotlin.math.abs(deficit) * 0.45f).coerceIn(0.2f, 0.75f)
+
+                for (y in y0 until y1) {
+                    val row = y * width
+                    for (x in x0 until x1) {
+                        val dst = pixels[row + x]
+                        val dr = (dst ushr 16) and 0xFF
+                        val dg = (dst ushr 8) and 0xFF
+                        val db = dst and 0xFF
+                        val inv = 1f - alpha
+                        val nr = (dr * inv + sr * alpha).toInt().coerceIn(0, 255)
+                        val ng = (dg * inv + sg * alpha).toInt().coerceIn(0, 255)
+                        val nb = (db * inv + sb * alpha).toInt().coerceIn(0, 255)
+                        pixels[row + x] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                    }
+                }
+            }
+        }
+        return pixels
+    }
+
     private fun drawSingleContinuousStroke(
         pixels: IntArray,
         w: Int,

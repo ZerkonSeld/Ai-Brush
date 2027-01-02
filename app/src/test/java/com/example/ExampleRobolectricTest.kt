@@ -704,4 +704,267 @@ class ExampleRobolectricTest {
         assertTrue("resp=$resp", resp!!.contains("accepted") && !resp.contains("DITOLAK"))
         assertEquals(4, submitted)
     }
+
+    @Test
+    fun `preferences persists and clears allowedDrawRegion cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = LocalPreferences(context)
+        prefs.clearCalibration()
+        val region = NormalizedRect(0.2f, 0.2f, 0.8f, 0.8f)
+        prefs.saveConfirmedCalibration(
+            CalibrationMap(
+                canvas = NormalizedRect(0.1f, 0.1f, 0.9f, 0.9f),
+                confirmedByUser = true,
+                drawRegionEnabled = true,
+                allowedDrawRegion = region
+            )
+        )
+        val loaded = prefs.loadCalibration()
+        assertNotNull(loaded)
+        assertTrue(loaded!!.drawRegionEnabled)
+        assertEquals(0.2f, loaded.allowedDrawRegion?.left ?: 0f, 0.001f)
+        assertEquals(0.8f, loaded.allowedDrawRegion?.right ?: 0f, 0.001f)
+
+        prefs.clearCalibration()
+        org.junit.Assert.assertNull(prefs.loadCalibration())
+    }
+
+    @Test
+    fun `MCP engine rejects out-of-region draw_strokes with clear reason and handles chat with Muse`() = runTest {
+        com.example.execution.ExecutionBus.clearChatHistory()
+        val canvasRect = NormalizedRect(0.1f, 0.1f, 0.9f, 0.9f)
+        com.example.execution.ExecutionBus.syncCalibration(
+            CalibrationMap(
+                canvas = canvasRect,
+                confirmedByUser = true,
+                drawRegionEnabled = true,
+                allowedDrawRegion = com.example.domain.DrawRegionPreset.CENTER.rect
+            )
+        )
+
+        val submitted = mutableListOf<Int>()
+        val chatStore = mutableListOf<com.example.mcp.McpChatMessage>()
+        var nextId = 1
+        chatStore.add(
+            com.example.mcp.McpChatMessage(
+                id = nextId++,
+                sender = com.example.mcp.ChatSender.USER,
+                author = "Kamu",
+                text = "Tolong gambar kucing di kotak tengah"
+            )
+        )
+
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = com.example.execution.ExecutionBus.activeCalibration.value
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String) =
+                Result.success("Tapped $toolName")
+            override fun submitValidatedStrokes(
+                strokes: List<ValidatedStroke>,
+                replacePlan: Boolean,
+                sourceLabel: String
+            ): Result<String> {
+                submitted.add(strokes.size)
+                return Result.success("OK ${strokes.size}")
+            }
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+            override fun getChatMessages(sinceId: Int, limit: Int): List<com.example.mcp.McpChatMessage> =
+                chatStore.filter { it.id > sinceId }.takeLast(limit)
+            override fun addAgentChatReply(agentName: String, message: String): com.example.mcp.McpChatMessage {
+                val msg = com.example.mcp.McpChatMessage(
+                    id = nextId++,
+                    sender = com.example.mcp.ChatSender.AGENT,
+                    author = agentName,
+                    text = message,
+                    readByAgent = true
+                )
+                chatStore.add(msg)
+                return msg
+            }
+            override fun markUserMessagesReadByAgent(upToId: Int) {
+                for (i in chatStore.indices) {
+                    if (chatStore[i].sender == com.example.mcp.ChatSender.USER && chatStore[i].id <= upToId) {
+                        chatStore[i] = chatStore[i].copy(readByAgent = true)
+                    }
+                }
+            }
+        }
+
+        val engine = com.example.mcp.McpBridgeEngine(host)
+
+        // 1. tools/list harus memiliki get_chat_messages dan send_chat_reply
+        val toolsResp = org.json.JSONObject(engine.handleJsonRpc("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""")!!)
+        val toolNames = (0 until toolsResp.getJSONObject("result").getJSONArray("tools").length()).map {
+            toolsResp.getJSONObject("result").getJSONArray("tools").getJSONObject(it).getString("name")
+        }
+        assertTrue(toolNames.containsAll(listOf("get_chat_messages", "send_chat_reply")))
+
+        // 2. get_calibration melaporkan region aktif [10..40] & unread user chat
+        val calResp = org.json.JSONObject(
+            engine.handleJsonRpc("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_calibration","arguments":{}}}""")!!
+        )
+        val calText = calResp.getJSONObject("result").getJSONArray("content").getJSONObject(0).getString("text")
+        val calJson = org.json.JSONObject(calText)
+        assertTrue(calJson.getBoolean("drawRegionEnabled"))
+        assertEquals("Tengah", calJson.getString("drawRegionLabel"))
+        assertEquals(10.0, calJson.getJSONObject("allowedDrawRegionGrid").getDouble("minX"), 0.05)
+        assertEquals(40.0, calJson.getJSONObject("allowedDrawRegionGrid").getDouble("maxX"), 0.05)
+        assertEquals(1, calJson.getInt("unreadUserChatCount"))
+        assertEquals("Tolong gambar kucing di kotak tengah", calJson.getString("latestUserChatMessage"))
+
+        // 3. NEGATIVE: batch dengan stroke di luar region (walaupun dicampur stroke valid) wajib DITOLAK validator
+        val outOfRegionDraw = org.json.JSONObject(
+            engine.handleJsonRpc(
+                """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"draw_strokes","arguments":{"strokes":[{"points":[[20,20],[30,30]],"region":"tengah","target_value":0.8,"direction_deg":45,"reason":"Dalam region"},{"points":[[2,20],[15,20]],"region":"tepi","target_value":0.8,"direction_deg":0,"reason":"Keluar region"}]}}}"""
+            )!!
+        )
+        assertTrue(outOfRegionDraw.getJSONObject("result").getBoolean("isError"))
+        val errText = outOfRegionDraw.getJSONObject("result").getJSONArray("content").getJSONObject(0).getString("text")
+        assertTrue("Alasan penolakan wajib jelas, aktual=$errText", errText.contains("DITOLAK validator") && errText.contains("region aktif"))
+        assertTrue("Tidak boleh mengeksekusi stroke saat batch ditolak", submitted.isEmpty())
+
+        // 4. NEGATIVE: tap_tool canvas_point di luar region juga ditolak
+        val tapOutside = org.json.JSONObject(
+            engine.handleJsonRpc(
+                """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"tap_tool","arguments":{"tool":"canvas_point","x":4,"y":4}}}"""
+            )!!
+        )
+        assertTrue(tapOutside.getJSONObject("result").getBoolean("isError"))
+
+        // 5. POSITIVE: stroke di dalam region diterima & balasan opsional ikut tersimpan
+        val validDraw = org.json.JSONObject(
+            engine.handleJsonRpc(
+                """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"draw_strokes","arguments":{"reply":"Siap, mulai sketsa kucing di tengah!","strokes":[{"points":[[15,15],[35,35]],"region":"tengah","target_value":0.8,"direction_deg":45,"reason":"Dalam region tengah"}]}}}"""
+            )!!
+        )
+        assertTrue(!validDraw.getJSONObject("result").getBoolean("isError"))
+        assertEquals(listOf(1), submitted)
+
+        // 6. get_chat_messages & send_chat_reply (positif & negatif)
+        val chatRead = org.json.JSONObject(
+            engine.handleJsonRpc("""{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_chat_messages","arguments":{}}}""")!!
+        )
+        assertTrue(!chatRead.getJSONObject("result").getBoolean("isError"))
+        val readJson = org.json.JSONObject(chatRead.getJSONObject("result").getJSONArray("content").getJSONObject(0).getString("text"))
+        assertEquals(2, readJson.getInt("count"))
+
+        val replyBlank = org.json.JSONObject(
+            engine.handleJsonRpc("""{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"send_chat_reply","arguments":{"message":"   "}}}""")!!
+        )
+        assertTrue(replyBlank.getJSONObject("result").getBoolean("isError"))
+
+        val replyOk = org.json.JSONObject(
+            engine.handleJsonRpc("""{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"send_chat_reply","arguments":{"agent_name":"Muse","message":"Telah selesai menggambar garis awal!"}}}""")!!
+        )
+        assertTrue(!replyOk.getJSONObject("result").getBoolean("isError"))
+        assertEquals("Muse", chatStore.last().author)
+
+        // 7. Matikan region dari pill -> stroke tepi (x=2..15) kembali diizinkan
+        com.example.execution.ExecutionBus.updateDrawRegionPreset(com.example.domain.DrawRegionPreset.FULL)
+        val afterDisableDraw = org.json.JSONObject(
+            engine.handleJsonRpc(
+                """{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"draw_strokes","arguments":{"strokes":[{"points":[[2,20],[15,20]],"region":"tepi","target_value":0.8,"direction_deg":0,"reason":"Region sudah dimatikan"}]}}}"""
+            )!!
+        )
+        assertTrue(!afterDisableDraw.getJSONObject("result").getBoolean("isError"))
+        assertEquals(listOf(1, 1), submitted)
+    }
+
+    @Test
+    fun `FloatingBrushOverlay renders compact chat pill and region controls cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+        val sentMessages = mutableListOf<String>()
+        val selectedPresets = mutableListOf<com.example.domain.DrawRegionPreset>()
+        var chatOpenedCount = 0
+        var funnelClicks = 0
+
+        val overlay = com.example.execution.FloatingBrushOverlay(
+            context = context,
+            windowManager = wm,
+            useAccessibilityOverlay = true,
+            onDrawClick = {},
+            onScanClick = {},
+            onConfirmClick = {},
+            onToggleMcpClick = {},
+            onStartFunnelClick = { funnelClicks++ },
+            onStopClick = {},
+            onCloseClick = {},
+            onSendChatClick = { sentMessages.add(it) },
+            onChatOpened = { chatOpenedCount++ },
+            onRegionPresetClick = { selectedPresets.add(it) },
+            onPickRegionBoxClick = {}
+        )
+
+        val shown = overlay.show()
+        assertTrue(shown.isSuccess)
+        assertTrue(overlay.isShowing)
+        assertTrue(!overlay.isChatOpen)
+
+        overlay.updateMcpRunning(running = true, funnelIsActive = false)
+        overlay.updateMcpRunning(running = true, funnelIsActive = true)
+        overlay.updateRegionState("Bebas", enabled = true)
+        overlay.updateChatMessages(
+            listOf(
+                com.example.mcp.McpChatMessage(1, com.example.mcp.ChatSender.USER, "Kamu", "gambar pohon"),
+                com.example.mcp.McpChatMessage(2, com.example.mcp.ChatSender.AGENT, "Muse", "Oke siap!")
+            ),
+            unreadCount = 1
+        )
+        // Membuka pill tidak boleh langsung membuka panel chat besar
+        overlay.setExpanded(true)
+        assertTrue(!overlay.isChatOpen)
+
+        // Chat hanya muncul saat diketuk / dibuka eksplisit
+        overlay.setChatOpen(true)
+        assertTrue(overlay.isChatOpen)
+        assertTrue(chatOpenedCount >= 1)
+
+        overlay.setChatOpen(false)
+        assertTrue(!overlay.isChatOpen)
+
+        overlay.showTransientMessage("Region aktif: Bebas")
+        overlay.hide()
+        assertTrue(!overlay.isShowing)
+    }
+
+    @Test
+    fun `Floating Brush auto-starts MCP server and applies freeform custom region`() {
+        val originalCal = com.example.execution.ExecutionBus.activeCalibration.value
+        try {
+            com.example.execution.ExecutionBus.syncCalibration(
+                CalibrationMap(
+                    canvas = NormalizedRect(0.1f, 0.1f, 0.9f, 0.9f),
+                    confirmedByUser = true
+                )
+            )
+            val customRel = NormalizedRect(0.2f, 0.3f, 0.7f, 0.8f)
+            val updated = com.example.execution.ExecutionBus.setCustomDrawRegion(customRel)
+            assertTrue(updated.drawRegionEnabled)
+            assertEquals("10..35,15..40", updated.regionSummaryLabel())
+            val bounds = updated.activeGridBounds()!!
+            assertEquals(10f, bounds.minX, 0.05f)
+            assertEquals(35f, bounds.maxX, 0.05f)
+            assertEquals(15f, bounds.minY, 0.05f)
+            assertEquals(40f, bounds.maxY, 0.05f)
+
+            com.example.execution.ExecutionBus.stopMcpServer()
+            assertTrue(!com.example.execution.ExecutionBus.mcpState.value.isRunning)
+
+            com.example.execution.ExecutionBus.setFloatingBrushVisible(true)
+            assertTrue(
+                "MCP Server harus otomatis menyala saat Floating Brush aktif",
+                com.example.execution.ExecutionBus.mcpState.value.isRunning
+            )
+        } finally {
+            com.example.execution.ExecutionBus.setFloatingBrushVisible(false)
+            com.example.execution.ExecutionBus.stopMcpServer()
+            com.example.execution.ExecutionBus.syncCalibration(originalCal)
+        }
+    }
 }

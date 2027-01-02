@@ -58,6 +58,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.domain.DrawRegionPreset
 import com.example.domain.NormalizedPoint
 import com.example.domain.NormalizedRect
 import com.example.ui.theme.HonestAmber
@@ -66,6 +67,7 @@ import kotlin.math.hypot
 
 private enum class EditTarget(val label: String) {
     CANVAS("Canvas"),
+    DRAW_REGION("Region Gambar"),
     FORBIDDEN("Zona Terlarang"),
     PENCIL("Pensil"),
     COLOR_PANEL("Panel Warna"),
@@ -85,6 +87,8 @@ fun CalibrationScreen(
     onApplyRobloxPreset: () -> Unit,
     onConfirmSave: () -> Unit,
     onReset: () -> Unit,
+    onSelectDrawRegionPreset: (DrawRegionPreset) -> Unit = {},
+    onSetCustomDrawRegionScreen: (NormalizedRect) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val photoPicker = rememberLauncherForActivityResult(
@@ -97,12 +101,15 @@ fun CalibrationScreen(
     var isDraggingOnOverlay by remember { mutableStateOf(false) }
     var draftCanvasRect by remember { mutableStateOf<NormalizedRect?>(null) }
     var draftForbiddenRect by remember { mutableStateOf<NormalizedRect?>(null) }
+    var draftRegionRect by remember { mutableStateOf<NormalizedRect?>(null) }
 
     // Selalu baca nilai terbaru tanpa merestart pointerInput di tengah-tengah gesture drag!
     val latestCanvas by rememberUpdatedState(uiState.calibration.canvas)
+    val latestScreenRegion by rememberUpdatedState(uiState.calibration.screenAllowedDrawRect())
     val latestOnUpdateCanvas by rememberUpdatedState(onUpdateCanvas)
     val latestOnUpdateMarker by rememberUpdatedState(onUpdateMarker)
     val latestOnAddForbidden by rememberUpdatedState(onAddForbiddenZone)
+    val latestOnSetCustomRegion by rememberUpdatedState(onSetCustomDrawRegionScreen)
 
     val scrollState = rememberScrollState()
 
@@ -179,6 +186,7 @@ fun CalibrationScreen(
                             activeTarget = target
                             draftForbiddenRect = null
                             draftCanvasRect = null
+                            draftRegionRect = null
                         },
                         leadingIcon = if (target == EditTarget.FORBIDDEN) {
                             { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(14.dp)) }
@@ -226,6 +234,16 @@ fun CalibrationScreen(
                                                 CanvasCorner.NONE
                                             }
                                             draftCanvasRect = cur
+                                        }
+                                        EditTarget.DRAW_REGION -> {
+                                            val curRegion = latestScreenRegion
+                                            startRect = curRegion
+                                            dragCorner = if (curRegion != null) {
+                                                detectGrabHandle(nx, ny, curRegion)
+                                            } else {
+                                                CanvasCorner.NONE
+                                            }
+                                            draftRegionRect = curRegion ?: NormalizedRect(nx, ny, nx, ny)
                                         }
                                         EditTarget.FORBIDDEN -> {
                                             draftForbiddenRect = NormalizedRect(nx, ny, nx, ny)
@@ -289,6 +307,59 @@ fun CalibrationScreen(
                                                 draftCanvasRect = nextRect
                                             }
                                         }
+                                        EditTarget.DRAW_REGION -> {
+                                            val bounds = latestCanvas ?: NormalizedRect(0f, 0f, 1f, 1f)
+                                            val cnx = nx.coerceIn(bounds.left, bounds.right)
+                                            val cny = ny.coerceIn(bounds.top, bounds.bottom)
+                                            val minW = (bounds.width * 0.08f).coerceAtLeast(0.04f)
+                                            val minH = (bounds.height * 0.08f).coerceAtLeast(0.04f)
+                                            val sr = startRect
+                                            draftRegionRect = when (dragCorner) {
+                                                CanvasCorner.TL -> if (sr != null) NormalizedRect(
+                                                    left = cnx.coerceIn(bounds.left, sr.right - minW),
+                                                    top = cny.coerceIn(bounds.top, sr.bottom - minH),
+                                                    right = sr.right,
+                                                    bottom = sr.bottom
+                                                ) else null
+                                                CanvasCorner.TR -> if (sr != null) NormalizedRect(
+                                                    left = sr.left,
+                                                    top = cny.coerceIn(bounds.top, sr.bottom - minH),
+                                                    right = cnx.coerceIn(sr.left + minW, bounds.right),
+                                                    bottom = sr.bottom
+                                                ) else null
+                                                CanvasCorner.BL -> if (sr != null) NormalizedRect(
+                                                    left = cnx.coerceIn(bounds.left, sr.right - minW),
+                                                    top = sr.top,
+                                                    right = sr.right,
+                                                    bottom = cny.coerceIn(sr.top + minH, bounds.bottom)
+                                                ) else null
+                                                CanvasCorner.BR -> if (sr != null) NormalizedRect(
+                                                    left = sr.left,
+                                                    top = sr.top,
+                                                    right = cnx.coerceIn(sr.left + minW, bounds.right),
+                                                    bottom = cny.coerceIn(sr.top + minH, bounds.bottom)
+                                                ) else null
+                                                CanvasCorner.MOVE -> if (sr != null) {
+                                                    val dx = cnx - startNorm.x.coerceIn(bounds.left, bounds.right)
+                                                    val dy = cny - startNorm.y.coerceIn(bounds.top, bounds.bottom)
+                                                    val w = sr.width
+                                                    val h = sr.height
+                                                    val nl = (sr.left + dx).coerceIn(bounds.left, (bounds.right - w).coerceAtLeast(bounds.left))
+                                                    val nt = (sr.top + dy).coerceIn(bounds.top, (bounds.bottom - h).coerceAtLeast(bounds.top))
+                                                    NormalizedRect(nl, nt, (nl + w).coerceAtMost(bounds.right), (nt + h).coerceAtMost(bounds.bottom))
+                                                } else null
+                                                CanvasCorner.NONE -> {
+                                                    val sx = startNorm.x.coerceIn(bounds.left, bounds.right)
+                                                    val sy = startNorm.y.coerceIn(bounds.top, bounds.bottom)
+                                                    NormalizedRect(
+                                                        left = minOf(sx, cnx),
+                                                        top = minOf(sy, cny),
+                                                        right = maxOf(sx, cnx),
+                                                        bottom = maxOf(sy, cny)
+                                                    )
+                                                }
+                                            }
+                                        }
                                         EditTarget.FORBIDDEN -> {
                                             draftForbiddenRect = NormalizedRect(
                                                 left = minOf(startNorm.x, nx),
@@ -313,6 +384,14 @@ fun CalibrationScreen(
                                             }
                                             draftCanvasRect = null
                                         }
+                                        EditTarget.DRAW_REGION -> {
+                                            draftRegionRect?.let { r ->
+                                                if (r.width >= 0.04f && r.height >= 0.04f) {
+                                                    latestOnSetCustomRegion(r)
+                                                }
+                                            }
+                                            draftRegionRect = null
+                                        }
                                         EditTarget.FORBIDDEN -> {
                                             draftForbiddenRect?.let { r ->
                                                 if (r.width >= 0.04f && r.height >= 0.04f) {
@@ -330,6 +409,7 @@ fun CalibrationScreen(
                                     isDraggingOnOverlay = false
                                     draftCanvasRect = null
                                     draftForbiddenRect = null
+                                    draftRegionRect = null
                                     startRect = null
                                     dragCorner = CanvasCorner.NONE
                                 }
@@ -399,6 +479,30 @@ fun CalibrationScreen(
                             corners.forEach { c ->
                                 drawCircle(color = Color(0xFF2D6A4F), radius = 12f, center = c)
                                 drawCircle(color = Color.White, radius = 6f, center = c)
+                            }
+                        }
+                        val shownRegion = draftRegionRect ?: cal.screenAllowedDrawRect()
+                        shownRegion?.let { r ->
+                            drawRect(
+                                color = Color(0x28F5C36A),
+                                topLeft = Offset(r.left * size.width, r.top * size.height),
+                                size = Size(r.width * size.width, r.height * size.height)
+                            )
+                            drawRect(
+                                color = Color(0xFFF5C36A),
+                                topLeft = Offset(r.left * size.width, r.top * size.height),
+                                size = Size(r.width * size.width, r.height * size.height),
+                                style = Stroke(width = 4f)
+                            )
+                            val regionCorners = listOf(
+                                Offset(r.left * size.width, r.top * size.height),
+                                Offset(r.right * size.width, r.top * size.height),
+                                Offset(r.left * size.width, r.bottom * size.height),
+                                Offset(r.right * size.width, r.bottom * size.height)
+                            )
+                            regionCorners.forEach { c ->
+                                drawCircle(color = Color(0xFFF5C36A), radius = 11f, center = c)
+                                drawCircle(color = Color.White, radius = 5f, center = c)
                             }
                         }
                         // Zona terlarang tersimpan (merah putus-putus)
@@ -489,6 +593,65 @@ fun CalibrationScreen(
                 }
             }
 
+            if (activeTarget == EditTarget.DRAW_REGION) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DrawRegionPreset.entries.forEach { preset ->
+                        val selected = if (preset == DrawRegionPreset.FULL) {
+                            !uiState.calibration.drawRegionEnabled
+                        } else {
+                            uiState.calibration.drawRegionEnabled &&
+                                uiState.calibration.regionSummaryLabel() == preset.label
+                        }
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectDrawRegionPreset(preset) },
+                            label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("draw_region_chip_${preset.name.lowercase()}")
+                        )
+                    }
+                }
+                val regionBoundsRect = uiState.calibration.normalizedDrawRegionClamped()
+                if (uiState.calibration.canvas != null && regionBoundsRect != null) {
+                    val c = uiState.calibration.canvas!!
+                    fun relToScreen(rel: NormalizedRect) = NormalizedRect(
+                        left = c.left + rel.left * c.width,
+                        top = c.top + rel.top * c.height,
+                        right = c.left + rel.right * c.width,
+                        bottom = c.top + rel.bottom * c.height
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text("Region Bebas · Geser 4 Sudut atau Slider", style = MaterialTheme.typography.labelLarge)
+                            CanvasEdgeSlider("Kiri", regionBoundsRect.left, 0f..((regionBoundsRect.right - 0.08f).coerceAtLeast(0.01f))) { v ->
+                                onSetCustomDrawRegionScreen(relToScreen(regionBoundsRect.copy(left = v)))
+                            }
+                            CanvasEdgeSlider("Kanan", regionBoundsRect.right, ((regionBoundsRect.left + 0.08f).coerceAtMost(0.99f))..1f) { v ->
+                                onSetCustomDrawRegionScreen(relToScreen(regionBoundsRect.copy(right = v)))
+                            }
+                            CanvasEdgeSlider("Atas", regionBoundsRect.top, 0f..((regionBoundsRect.bottom - 0.08f).coerceAtLeast(0.01f))) { v ->
+                                onSetCustomDrawRegionScreen(relToScreen(regionBoundsRect.copy(top = v)))
+                            }
+                            CanvasEdgeSlider("Bawah", regionBoundsRect.bottom, ((regionBoundsRect.top + 0.08f).coerceAtMost(0.99f))..1f) { v ->
+                                onSetCustomDrawRegionScreen(relToScreen(regionBoundsRect.copy(bottom = v)))
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -496,6 +659,11 @@ fun CalibrationScreen(
             ) {
                 Text(
                     text = when (activeTarget) {
+                        EditTarget.DRAW_REGION -> if (uiState.calibration.drawRegionEnabled) {
+                            "Seret kotak di canvas atau pilih preset. Aktif: ${uiState.calibration.activeGridBounds()?.formatRange().orEmpty()}"
+                        } else {
+                            "Seret kotak di dalam canvas untuk membatasi area gambar agent (default: seluruh canvas)."
+                        }
                         EditTarget.FORBIDDEN -> "Seret untuk mengunci kotak tombol terlarang (${uiState.calibration.forbiddenZones.size})."
                         EditTarget.CANVAS -> "Seret 4 sudut hijau, geser dalam kotak, atau pakai slider presisi."
                         else -> "Ketuk/seret untuk menandai '${activeTarget.label}'."
@@ -505,6 +673,14 @@ fun CalibrationScreen(
                     modifier = Modifier.weight(1f)
                 )
                 when (activeTarget) {
+                    EditTarget.DRAW_REGION -> if (uiState.calibration.drawRegionEnabled) {
+                        OutlinedButton(
+                            onClick = { onSelectDrawRegionPreset(DrawRegionPreset.FULL) },
+                            modifier = Modifier.testTag("reset_draw_region_button")
+                        ) {
+                            Text("Matikan")
+                        }
+                    }
                     EditTarget.FORBIDDEN -> if (uiState.calibration.forbiddenZones.isNotEmpty()) {
                         OutlinedButton(
                             onClick = onClearForbiddenZones,
@@ -543,6 +719,14 @@ fun CalibrationScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     DetectionRow("Canvas", shownSummaryCanvas?.let { "%.2f,%.2f → %.2f,%.2f".format(it.left, it.top, it.right, it.bottom) })
+                    DetectionRow(
+                        "Region Gambar",
+                        if (cal.drawRegionEnabled) {
+                            "${cal.regionSummaryLabel()} ${cal.activeGridBounds()?.formatRange().orEmpty()}"
+                        } else {
+                            "Penuh (seluruh canvas)"
+                        }
+                    )
                     DetectionRow("Zona Terlarang", "${cal.forbiddenZones.size} kotak terkunci")
                     DetectionRow("Pensil", cal.pencil?.let { "%.2f, %.2f".format(it.x, it.y) })
                     DetectionRow("Panel Warna", cal.colorPanel?.let { "%.2f, %.2f".format(it.x, it.y) })

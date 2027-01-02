@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 env:
-  TAILSCALE_VERSION: v1.78.3
+  TAILSCALE_VERSION: v1.106.6
 
 jobs:
   build-apk:
@@ -26,17 +26,15 @@ jobs:
 
       - name: Install Android SDK & NDK packages
         run: |
-          SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDK_MANAGER" ]; then
-            SDK_MANAGER="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          fi
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDK_MANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDK_MANAGER" ]; then
             SDK_MANAGER="$(find /opt /usr/local -type f -path '*/cmdline-tools/*/bin/sdkmanager' 2>/dev/null | sort | tail -n 1)"
           fi
           test -n "$SDK_MANAGER" && test -x "$SDK_MANAGER"
           yes | "$SDK_MANAGER" --licenses > /dev/null || true
           "$SDK_MANAGER" --install "platform-tools" "platforms;android-36"
-          if [ ! -d "${ANDROID_HOME}/ndk" ] || [ -z "$(ls -A "${ANDROID_HOME}/ndk" 2>/dev/null)" ]; then
+          if [ ! -d "${SDK_DIR}/ndk" ] || [ -z "$(ls -A "${SDK_DIR}/ndk" 2>/dev/null)" ]; then
             "$SDK_MANAGER" --install "ndk;27.2.12479018"
           fi
 
@@ -49,14 +47,21 @@ jobs:
             ls -lh app/src/main/jniLibs/arm64-v8a/
           else
             echo "has_prebuilt=false" >> "$GITHUB_OUTPUT"
-            echo "No prebuilt libtailscaled.so found — will compile fallback Go binaries for Android arm64-v8a."
+            echo "No prebuilt libtailscaled.so found — will compile fallback Go binaries (${TAILSCALE_VERSION}) for Android arm64-v8a."
           fi
 
-      - name: Set up Go (fallback native daemon build)
+      - name: Clone & patch Tailscale source (fallback native daemon)
+        if: steps.check_native.outputs.has_prebuilt != 'true'
+        run: |
+          rm -rf _ts_src
+          git clone --depth 1 --branch "${TAILSCALE_VERSION}" https://github.com/tailscale/tailscale.git _ts_src
+          python3 scripts/patch-tailscale-android.py _ts_src
+
+      - name: Set up Go matching Tailscale go.mod
         if: steps.check_native.outputs.has_prebuilt != 'true'
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version-file: _ts_src/go.mod
 
       - name: Build tailscaled & tailscale native libs from Go source (arm64-v8a)
         if: steps.check_native.outputs.has_prebuilt != 'true'
@@ -66,16 +71,13 @@ jobs:
           CC_BIN="$(find "$NDK_DIR/toolchains/llvm/prebuilt" -type f -name 'aarch64-linux-android24-clang' 2>/dev/null | head -n 1)"
           test -x "$CC_BIN"
           mkdir -p app/src/main/jniLibs/arm64-v8a
-          TMP_TS="$(mktemp -d)"
-          git clone --depth 1 --branch "${TAILSCALE_VERSION}" https://github.com/tailscale/tailscale.git "$TMP_TS"
-          python3 scripts/patch-tailscale-android.py "$TMP_TS"
-          cd "$TMP_TS"
+          cd _ts_src
           CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CC_BIN" \
             go build -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a/libtailscaled.so" ./cmd/tailscaled
           CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CC_BIN" \
             go build -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a/libtailscale.so" ./cmd/tailscale
           cd "${GITHUB_WORKSPACE}"
-          rm -rf "$TMP_TS"
+          rm -rf _ts_src
           ls -lh app/src/main/jniLibs/arm64-v8a/
 
       - name: Restore consistent debug keystore (never generate random key)

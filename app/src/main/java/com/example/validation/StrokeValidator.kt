@@ -1,6 +1,7 @@
 package com.example.validation
 
 import com.example.domain.DrawPhase
+import com.example.domain.GridRegionBounds
 import com.example.domain.RawStrokeCommand
 import com.example.domain.StrokeDecision
 import com.example.domain.ValidatedStroke
@@ -40,7 +41,8 @@ object StrokeValidator {
         commands: List<RawStrokeCommand>,
         macroFormsReady: Boolean,
         allowInternalScaffold: Boolean = false,
-        idPrefix: String = "s"
+        idPrefix: String = "s",
+        allowedGridBounds: GridRegionBounds? = null
     ): ValidationBatchResult {
         val valid = mutableListOf<ValidatedStroke>()
         val internal = mutableListOf<ValidatedStroke>()
@@ -108,12 +110,37 @@ object StrokeValidator {
                 return@forEachIndexed
             }
 
+            if (allowedGridBounds != null) {
+                val outsideRegion = cmd.points.firstOrNull { !allowedGridBounds.contains(it.x, it.y) }
+                if (outsideRegion != null) {
+                    issues.add(
+                        ValidationIssue(
+                            idx,
+                            "$issuePrefix: titik (${String.format(Locale.US, "%.1f", outsideRegion.x)}, ${String.format(Locale.US, "%.1f", outsideRegion.y)}) di luar region gambar aktif ${allowedGridBounds.formatRange()}."
+                        )
+                    )
+                    return@forEachIndexed
+                }
+            }
+
             val smoothed = StrokeStabilizer.smooth(
                 points = cmd.points,
                 iterations = if (phase == DrawPhase.CONTOUR) 1 else 1,
                 minSpacingGrid = 0.45f,
                 maxPoints = 24
             )
+            if (allowedGridBounds != null) {
+                val outsideSmoothed = smoothed.firstOrNull { !allowedGridBounds.contains(it.x, it.y) }
+                if (outsideSmoothed != null) {
+                    issues.add(
+                        ValidationIssue(
+                            idx,
+                            "$issuePrefix: jalur stroke (${String.format(Locale.US, "%.1f", outsideSmoothed.x)}, ${String.format(Locale.US, "%.1f", outsideSmoothed.y)}) keluar dari region gambar aktif ${allowedGridBounds.formatRange()}."
+                        )
+                    )
+                    return@forEachIndexed
+                }
+            }
             val length = StrokeStabilizer.pathLength(smoothed)
             if (length < MIN_STROKE_LENGTH) {
                 issues.add(

@@ -2,8 +2,11 @@ package com.example.execution
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -13,9 +16,12 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.example.composition.DarknessGrid
@@ -25,6 +31,7 @@ import com.example.domain.ExecutionStatus
 import com.example.domain.NormalizedRect
 import com.example.domain.RegionBox
 import com.example.domain.ValidatedStroke
+import com.example.mcp.McpChatMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,6 +63,7 @@ class AiBrushAccessibilityService : AccessibilityService() {
     private var pillLabel: TextView? = null
     private var pillPauseBtn: Button? = null
     private var floatingBrush: FloatingBrushOverlay? = null
+    private var regionPickerView: FrameLayout? = null
 
     /**
      * MCP draw_strokes berjalan di thread IO server; menyentuh View overlay
@@ -98,8 +106,41 @@ class AiBrushAccessibilityService : AccessibilityService() {
                         floatingBrush?.showTransientMessage(if (on) "MCP ON :20129" else "MCP OFF")
                     }
                 },
+                onStartFunnelClick = {
+                    ExecutionBus.requestStartFunnelFromOverlay()
+                    val fCfg = ExecutionBus.funnelConfig.value
+                    floatingBrush?.showTransientMessage(
+                        if (fCfg.enabled && !fCfg.publicBaseUrl.isNullOrBlank()) {
+                            "Funnel aktif: ${fCfg.publicBaseUrl}"
+                        } else {
+                            "Menyalakan Funnel & MCP..."
+                        }
+                    )
+                },
                 onStopClick = { stopExecution() },
-                onCloseClick = { ExecutionBus.setFloatingBrushVisible(false) }
+                onCloseClick = { ExecutionBus.setFloatingBrushVisible(false) },
+                onSendChatClick = { msg ->
+                    if (!ExecutionBus.mcpState.value.isRunning) {
+                        ExecutionBus.startMcpServer()
+                    }
+                    ExecutionBus.sendUserChatMessage(msg)
+                },
+                onChatOpened = {
+                    ExecutionBus.markAgentRepliesSeenByUser()
+                },
+                onRegionPresetClick = { preset ->
+                    val updated = ExecutionBus.updateDrawRegionPreset(preset)
+                    floatingBrush?.showTransientMessage(
+                        if (updated.drawRegionEnabled) {
+                            "Region aktif: ${updated.regionSummaryLabel()} ${updated.activeGridBounds()?.formatRange().orEmpty()}"
+                        } else {
+                            "Region dimatikan (seluruh canvas aktif)"
+                        }
+                    )
+                },
+                onPickRegionBoxClick = {
+                    openRegionBoxPickerOverlay()
+                }
             )
         }
         ExecutionBus.attachService(this)
@@ -116,6 +157,7 @@ class AiBrushAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         stopExecution()
         removePill()
+        dismissRegionBoxPickerOverlay()
         floatingBrush?.hide()
         floatingBrush = null
         ExecutionBus.detachService()
@@ -131,17 +173,315 @@ class AiBrushAccessibilityService : AccessibilityService() {
                     val reason = res.exceptionOrNull()?.message ?: "Overlay ditolak sistem."
                     ExecutionBus.reportOverlayError(reason)
                 } else {
-                    floatingBrush?.updateMcpRunning(ExecutionBus.mcpState.value.isRunning)
+                    val fCfg = ExecutionBus.funnelConfig.value
+                    floatingBrush?.updateMcpRunning(
+                        ExecutionBus.mcpState.value.isRunning,
+                        fCfg.enabled && !fCfg.publicBaseUrl.isNullOrBlank()
+                    )
+                    val cal = ExecutionBus.activeCalibration.value
+                    floatingBrush?.updateRegionState(cal.regionSummaryLabel(), cal.drawRegionEnabled)
+                    floatingBrush?.updateChatMessages(
+                        ExecutionBus.chatMessages.value,
+                        ExecutionBus.unreadAgentReplyCount.value
+                    )
                 }
             } else {
+                dismissRegionBoxPickerOverlay()
                 floatingBrush?.hide()
             }
         }
     }
 
-    fun updateFloatingBrushMcpState(running: Boolean) {
-        scope.launch {
-            floatingBrush?.updateMcpRunning(running)
+    fun updateFloatingBrushMcpState(running: Boolean, funnelIsActive: Boolean = false) {
+        runOnMain {
+            floatingBrush?.updateMcpRunning(running, funnelIsActive)
+        }
+    }
+
+    fun updateFloatingBrushRegion(label: String, enabled: Boolean) {
+        runOnMain {
+            floatingBrush?.updateRegionState(label, enabled)
+        }
+    }
+
+    fun updateFloatingBrushChat(messages: List<McpChatMessage>, unreadAgentCount: Int) {
+        runOnMain {
+            floatingBrush?.updateChatMessages(messages, unreadAgentCount)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun openRegionBoxPickerOverlay() {
+        runOnMain {
+            val wm = windowManager ?: return@runOnMain
+            val cal = ExecutionBus.activeCalibration.value
+            val canvasBounds = cal.canvas
+            if (canvasBounds == null) {
+                floatingBrush?.showTransientMessage("Scan canvas dulu sebelum atur region bebas.")
+                return@runOnMain
+            }
+            dismissRegionBoxPickerOverlay()
+
+            val metrics = getRealDisplayMetrics()
+            val screenW = metrics.widthPixels.toFloat().coerceAtLeast(1f)
+            val screenH = metrics.heightPixels.toFloat().coerceAtLeast(1f)
+            val minW = (canvasBounds.width * 0.10f).coerceAtLeast(0.05f)
+            val minH = (canvasBounds.height * 0.10f).coerceAtLeast(0.05f)
+
+            var editingRect = cal.screenAllowedDrawRect() ?: NormalizedRect(
+                left = canvasBounds.left + canvasBounds.width * 0.2f,
+                top = canvasBounds.top + canvasBounds.height * 0.2f,
+                right = canvasBounds.left + canvasBounds.width * 0.8f,
+                bottom = canvasBounds.top + canvasBounds.height * 0.8f
+            )
+
+            // 0=NONE, 1=TL, 2=TR, 3=BL, 4=BR, 5=MOVE
+            var grabMode = 0
+            var downNx = 0f
+            var downNy = 0f
+            var startRect = editingRect
+
+            val gridInfoView = TextView(this).apply {
+                textSize = 11f
+                setTextColor(Color.parseColor("#FFF5C36A"))
+            }
+
+            fun refreshGridInfo() {
+                val rel = cal.screenRegionToCanvasRelative(editingRect)
+                gridInfoView.text = if (rel != null) {
+                    val gx0 = (rel.left * 50f).toInt()
+                    val gy0 = (rel.top * 50f).toInt()
+                    val gx1 = (rel.right * 50f).toInt()
+                    val gy1 = (rel.bottom * 50f).toInt()
+                    "X:$gx0..$gx1, Y:$gy0..$gy1"
+                } else {
+                    "Seret sudut / dalam kotak"
+                }
+            }
+            refreshGridInfo()
+
+            val boxView = object : View(this) {
+                private val canvasOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 4f
+                    color = Color.parseColor("#992D6A4F")
+                }
+                private val regionFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    color = Color.parseColor("#33F5C36A")
+                }
+                private val regionStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 5f
+                    color = Color.parseColor("#FFF5C36A")
+                }
+                private val handleOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    color = Color.parseColor("#FFF5C36A")
+                }
+                private val handleInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    color = Color.WHITE
+                }
+
+                override fun onDraw(canvas: Canvas) {
+                    super.onDraw(canvas)
+                    canvas.drawRect(
+                        canvasBounds.left * width,
+                        canvasBounds.top * height,
+                        canvasBounds.right * width,
+                        canvasBounds.bottom * height,
+                        canvasOutlinePaint
+                    )
+                    val l = editingRect.left * width
+                    val t = editingRect.top * height
+                    val r = editingRect.right * width
+                    val b = editingRect.bottom * height
+                    canvas.drawRect(l, t, r, b, regionFillPaint)
+                    canvas.drawRect(l, t, r, b, regionStrokePaint)
+                    for ((hx, hy) in listOf(l to t, r to t, l to b, r to b)) {
+                        canvas.drawCircle(hx, hy, 18f, handleOuterPaint)
+                        canvas.drawCircle(hx, hy, 8f, handleInnerPaint)
+                    }
+                }
+            }
+
+            boxView.setOnTouchListener { _, ev ->
+                val nx = (ev.rawX / screenW).coerceIn(canvasBounds.left, canvasBounds.right)
+                val ny = (ev.rawY / screenH).coerceIn(canvasBounds.top, canvasBounds.bottom)
+                when (ev.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downNx = nx
+                        downNy = ny
+                        startRect = editingRect
+                        val tol = 0.06f
+                        grabMode = when {
+                            kotlin.math.hypot(nx - editingRect.left, ny - editingRect.top) <= tol -> 1
+                            kotlin.math.hypot(nx - editingRect.right, ny - editingRect.top) <= tol -> 2
+                            kotlin.math.hypot(nx - editingRect.left, ny - editingRect.bottom) <= tol -> 3
+                            kotlin.math.hypot(nx - editingRect.right, ny - editingRect.bottom) <= tol -> 4
+                            editingRect.contains(nx, ny) -> 5
+                            else -> 0
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        editingRect = when (grabMode) {
+                            1 -> NormalizedRect(
+                                left = nx.coerceIn(canvasBounds.left, startRect.right - minW),
+                                top = ny.coerceIn(canvasBounds.top, startRect.bottom - minH),
+                                right = startRect.right,
+                                bottom = startRect.bottom
+                            )
+                            2 -> NormalizedRect(
+                                left = startRect.left,
+                                top = ny.coerceIn(canvasBounds.top, startRect.bottom - minH),
+                                right = nx.coerceIn(startRect.left + minW, canvasBounds.right),
+                                bottom = startRect.bottom
+                            )
+                            3 -> NormalizedRect(
+                                left = nx.coerceIn(canvasBounds.left, startRect.right - minW),
+                                top = startRect.top,
+                                right = startRect.right,
+                                bottom = ny.coerceIn(startRect.top + minH, canvasBounds.bottom)
+                            )
+                            4 -> NormalizedRect(
+                                left = startRect.left,
+                                top = startRect.top,
+                                right = nx.coerceIn(startRect.left + minW, canvasBounds.right),
+                                bottom = ny.coerceIn(startRect.top + minH, canvasBounds.bottom)
+                            )
+                            5 -> {
+                                val dx = nx - downNx
+                                val dy = ny - downNy
+                                val w = startRect.width
+                                val h = startRect.height
+                                val nl = (startRect.left + dx).coerceIn(canvasBounds.left, (canvasBounds.right - w).coerceAtLeast(canvasBounds.left))
+                                val nt = (startRect.top + dy).coerceIn(canvasBounds.top, (canvasBounds.bottom - h).coerceAtLeast(canvasBounds.top))
+                                NormalizedRect(nl, nt, (nl + w).coerceAtMost(canvasBounds.right), (nt + h).coerceAtMost(canvasBounds.bottom))
+                            }
+                            else -> NormalizedRect(
+                                left = minOf(downNx, nx),
+                                top = minOf(downNy, ny),
+                                right = maxOf(downNx, nx).coerceAtLeast((minOf(downNx, nx) + minW).coerceAtMost(canvasBounds.right)),
+                                bottom = maxOf(downNy, ny).coerceAtLeast((minOf(downNy, ny) + minH).coerceAtMost(canvasBounds.bottom))
+                            )
+                        }
+                        refreshGridInfo()
+                        boxView.invalidate()
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (editingRect.width < minW || editingRect.height < minH) {
+                            editingRect = startRect
+                        }
+                        refreshGridInfo()
+                        boxView.invalidate()
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            val container = FrameLayout(this).apply {
+                setBackgroundColor(Color.parseColor("#2A000000"))
+                addView(
+                    boxView,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+
+            val topBarBg = GradientDrawable().apply {
+                setColor(Color.parseColor("#F016161A"))
+                cornerRadius = 32f
+                setStroke(2, Color.parseColor("#FFF5C36A"))
+            }
+            val topBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = topBarBg
+                setPadding(20, 10, 16, 10)
+            }
+            val applyBtn = TextView(this).apply {
+                text = "Terapkan"
+                textSize = 12f
+                setTextColor(Color.parseColor("#8CE99A"))
+                setPadding(16, 6, 12, 6)
+                setOnClickListener {
+                    val rel = cal.screenRegionToCanvasRelative(editingRect)
+                    dismissRegionBoxPickerOverlay()
+                    if (rel == null) {
+                        floatingBrush?.showTransientMessage("Kotak region terlalu kecil atau di luar canvas.")
+                    } else {
+                        val updated = ExecutionBus.setCustomDrawRegion(rel)
+                        floatingBrush?.showTransientMessage(
+                            "Region bebas aktif ${updated.activeGridBounds()?.formatRange().orEmpty()}"
+                        )
+                    }
+                }
+            }
+            val offBtn = TextView(this).apply {
+                text = "Penuh"
+                textSize = 12f
+                setTextColor(Color.parseColor("#ADB5BD"))
+                setPadding(12, 6, 12, 6)
+                setOnClickListener {
+                    ExecutionBus.updateDrawRegionPreset(com.example.domain.DrawRegionPreset.FULL)
+                    dismissRegionBoxPickerOverlay()
+                    floatingBrush?.showTransientMessage("Region dimatikan (seluruh canvas)")
+                }
+            }
+            val cancelBtn = TextView(this).apply {
+                text = "Batal"
+                textSize = 12f
+                setTextColor(Color.parseColor("#F07167"))
+                setPadding(12, 6, 8, 6)
+                setOnClickListener {
+                    dismissRegionBoxPickerOverlay()
+                    floatingBrush?.setExpanded(true)
+                }
+            }
+            topBar.addView(gridInfoView)
+            topBar.addView(applyBtn)
+            topBar.addView(offBtn)
+            topBar.addView(cancelBtn)
+            container.addView(
+                topBar,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                ).apply { topMargin = 76 }
+            )
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+
+            try {
+                wm.addView(container, params)
+                regionPickerView = container
+            } catch (_: Exception) {
+                regionPickerView = null
+                floatingBrush?.showTransientMessage("Gagal membuka editor region bebas.")
+            }
+        }
+    }
+
+    private fun dismissRegionBoxPickerOverlay() {
+        val view = regionPickerView ?: return
+        try {
+            windowManager?.removeView(view)
+        } catch (_: Exception) {
+        } finally {
+            regionPickerView = null
         }
     }
 

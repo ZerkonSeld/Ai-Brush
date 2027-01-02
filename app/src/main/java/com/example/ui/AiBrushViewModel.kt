@@ -64,7 +64,9 @@ data class AiBrushUiState(
     val shouldAutoMinimize: Boolean = false,
     val pendingFunnelUrl: String? = null,
     val funnelVerifyState: com.example.mcp.McpFunnelVerifyState = com.example.mcp.McpFunnelVerifyState.Idle,
-    val tailscaleAuthKeyInput: String = ""
+    val tailscaleAuthKeyInput: String = "",
+    val artStyle: com.example.domain.DrawArtStyle = com.example.domain.DrawArtStyle.INK_REALISM,
+    val previewDisplayMode: com.example.domain.PreviewDisplayMode = com.example.domain.PreviewDisplayMode.FINAL
 )
 
 class AiBrushViewModel(application: Application) : AndroidViewModel(application) {
@@ -143,6 +145,19 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
+        ExecutionBus.onCalibrationChanged = { updated ->
+            _uiState.update { it.copy(calibration = updated) }
+        }
+        ExecutionBus.onStartFunnelRequested = {
+            val emb = embeddedTailscale.state.value
+            if (!ExecutionBus.funnelConfig.value.enabled) {
+                toggleFunnelMode(true)
+            } else if (emb.hasDaemonBinary && !emb.funnelActive) {
+                startEmbeddedTailscaleFunnel()
+            } else {
+                ExecutionBus.startMcpServer()
+            }
+        }
         // Bangun satu preview awal prosedural (dilabeli BUKAN AI) di background agar user
         // langsung bisa menilai kualitas scribble render tanpa freeze UI.
         generateFallbackPreview(_uiState.value.themePrompt, switchTab = false)
@@ -152,6 +167,8 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
         ExecutionBus.onPlanFromMcp = null
         ExecutionBus.onCalibrationScanned = null
         ExecutionBus.onCalibrationConfirmed = null
+        ExecutionBus.onCalibrationChanged = null
+        ExecutionBus.onStartFunnelRequested = null
         viewModelScope.launch { embeddedTailscale.stopNodeAndFunnel() }
         super.onCleared()
     }
@@ -166,6 +183,30 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
 
     fun setBudgetMode(mode: DrawBudgetMode) {
         _uiState.update { it.copy(budgetMode = mode) }
+    }
+
+    fun setArtStyle(style: com.example.domain.DrawArtStyle) {
+        _uiState.update { it.copy(artStyle = style) }
+    }
+
+    fun setPreviewDisplayMode(mode: com.example.domain.PreviewDisplayMode) {
+        _uiState.update {
+            val st = it
+            val bmp = when (mode) {
+                com.example.domain.PreviewDisplayMode.FINAL -> st.previewBitmap
+                com.example.domain.PreviewDisplayMode.TARGET -> st.targetPreviewBitmap
+                com.example.domain.PreviewDisplayMode.ERROR_GRID -> {
+                    val p = st.plan
+                    if (p != null) {
+                        val target = com.example.composition.TargetFieldGenerator.buildForTheme(p.theme).darkness
+                        val current = com.example.composition.StrokeSimulator.rasterize(com.example.composition.DarknessGrid(), p.executableStrokes)
+                        val pixels = ScribbleRasterizer.renderErrorGridHeatmap(current, target, 800, 800)
+                        Bitmap.createBitmap(pixels, 800, 800, Bitmap.Config.ARGB_8888)
+                    } else st.previewBitmap
+                }
+            }
+            st.copy(previewDisplayMode = mode, previewBitmap = bmp ?: st.previewBitmap)
+        }
     }
 
     fun openSettings(open: Boolean) {
@@ -330,13 +371,51 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun selectDrawRegionPreset(preset: com.example.domain.DrawRegionPreset) {
+        val updated = ExecutionBus.updateDrawRegionPreset(preset)
+        _uiState.update {
+            it.copy(
+                calibration = updated,
+                feedbackMessage = if (updated.drawRegionEnabled) {
+                    "Region gambar dibatasi: ${updated.regionSummaryLabel()} ${updated.activeGridBounds()?.formatRange().orEmpty()}"
+                } else {
+                    "Pembatasan region dimatikan (seluruh canvas aktif)."
+                }
+            )
+        }
+    }
+
+    fun setCustomDrawRegionFromScreen(screenRect: NormalizedRect) {
+        val cur = _uiState.value.calibration
+        val rel = cur.screenRegionToCanvasRelative(screenRect)
+        if (rel == null) {
+            _uiState.update {
+                it.copy(feedbackMessage = "Kotak region terlalu kecil atau di luar area canvas.")
+            }
+            return
+        }
+        val updated = ExecutionBus.setCustomDrawRegion(rel)
+        _uiState.update {
+            it.copy(
+                calibration = updated,
+                feedbackMessage = "Region gambar dibatasi ke kotak ${updated.activeGridBounds()?.formatRange().orEmpty()}."
+            )
+        }
+    }
+
     fun toggleFloatingBrush(enabled: Boolean) {
         val attached = ExecutionBus.setFloatingBrushVisible(enabled)
+        if (enabled) {
+            val emb = embeddedTailscale.state.value
+            if (emb.hasDaemonBinary && emb.hasSavedState && !emb.funnelActive && ExecutionBus.funnelConfig.value.enabled) {
+                startEmbeddedTailscaleFunnel()
+            }
+        }
         _uiState.update {
             it.copy(
                 feedbackMessage = when {
                     !enabled -> "Floating Brush disembunyikan."
-                    attached -> "Floating Brush aktif di tepi layar (geser bebas, ketuk untuk Gambar/Scan/MCP)."
+                    attached -> "Floating Brush & MCP lokal aktif di tepi layar (ketuk 💬 untuk chat)."
                     else -> "Status Floating Brush disimpan. Aktifkan Accessibility Service & Izin Overlay agar tampil."
                 }
             )

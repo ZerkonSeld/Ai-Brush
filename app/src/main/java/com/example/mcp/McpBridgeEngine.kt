@@ -56,7 +56,7 @@ class McpBridgeEngine(
                         "serverInfo",
                         JSONObject()
                             .put("name", "ai-brush-mcp")
-                            .put("version", "1.6.1")
+                            .put("version", "1.6.6")
                     )
                 successResponse(id, result).toString()
             }
@@ -85,11 +85,26 @@ class McpBridgeEngine(
             "get_calibration" -> {
                 val cal = host.getCalibration()
                 val st = host.getExecutionStatus()
+                val activeBounds = cal.activeGridBounds()
+                val unreadUserMsgs = host.getChatMessages(sinceId = 0, limit = 20)
+                    .filter { it.sender == ChatSender.USER && !it.readByAgent }
                 val payload = JSONObject()
                     .put("confirmedByUser", cal.confirmedByUser)
                     .put("readyForExecution", cal.isReadyForExecution)
                     .put("accessibilityConnected", host.isAccessibilityConnected())
                     .put("canvas", cal.canvas?.toJson() ?: JSONObject.NULL)
+                    .put("drawRegionEnabled", cal.drawRegionEnabled)
+                    .put("drawRegionLabel", cal.regionSummaryLabel())
+                    .put("allowedDrawRegionNormalized", cal.normalizedDrawRegionClamped()?.toJson() ?: JSONObject.NULL)
+                    .put("allowedDrawRegionScreen", cal.screenAllowedDrawRect()?.toJson() ?: JSONObject.NULL)
+                    .put(
+                        "allowedDrawRegionGrid",
+                        JSONObject()
+                            .put("minX", (activeBounds?.minX ?: 0f).toDouble())
+                            .put("minY", (activeBounds?.minY ?: 0f).toDouble())
+                            .put("maxX", (activeBounds?.maxX ?: 50f).toDouble())
+                            .put("maxY", (activeBounds?.maxY ?: 50f).toDouble())
+                    )
                     .put("pencil", cal.pencil?.let { JSONObject().put("x", it.x).put("y", it.y) } ?: JSONObject.NULL)
                     .put("colorPanel", cal.colorPanel?.let { JSONObject().put("x", it.x).put("y", it.y) } ?: JSONObject.NULL)
                     .put("blackColor", cal.blackColor?.let { JSONObject().put("x", it.x).put("y", it.y) } ?: JSONObject.NULL)
@@ -99,6 +114,8 @@ class McpBridgeEngine(
                     .put("executionPaused", st.isPaused)
                     .put("executionPercent", st.percent)
                     .put("executionMessage", st.statusMessage)
+                    .put("unreadUserChatCount", unreadUserMsgs.size)
+                    .put("latestUserChatMessage", unreadUserMsgs.lastOrNull()?.text ?: JSONObject.NULL)
                 textToolResult(payload.toString(2), isError = false)
             }
 
@@ -143,6 +160,10 @@ class McpBridgeEngine(
 
             "draw_strokes" -> handleDrawStrokes(args)
 
+            "get_chat_messages" -> handleGetChatMessages(args)
+
+            "send_chat_reply" -> handleSendChatReply(args)
+
             "list_active_plan" -> {
                 val plan = host.getActivePlan()
                 if (plan == null) {
@@ -158,6 +179,42 @@ class McpBridgeEngine(
                         .put("errorAfter", plan.errorAfter.toDouble())
                     textToolResult(obj.toString(2), isError = false)
                 }
+            }
+
+            "get_scene_ir" -> {
+                val plan = host.getActivePlan()
+                val target = com.example.composition.TargetFieldGenerator.buildForTheme(plan?.theme ?: "Potret").darkness
+                val current = com.example.composition.StrokeSimulator.rasterize(com.example.composition.DarknessGrid(), plan?.executableStrokes ?: emptyList())
+                val mse = current.meanSquaredError(target)
+                val deficits = current.computeDeficits(target, cellSize = 10, minDeficit = 0.04f)
+                val obj = JSONObject()
+                    .put("theme", plan?.theme ?: "Potret")
+                    .put("meanError", mse.toDouble())
+                    .put("macroFormsReady", plan?.macroFormsReady ?: true)
+                    .put("maxDeficitRegion", deficits.firstOrNull()?.let {
+                        JSONObject().put("id", it.box.id).put("deficit", it.deficit.toDouble()).put("current", it.currentDarkness.toDouble()).put("target", it.targetDarkness.toDouble())
+                    } ?: JSONObject.NULL)
+                textToolResult(obj.toString(2), isError = false)
+            }
+
+            "simulate_strokes" -> {
+                val strokesArr = args.optJSONArray("strokes")
+                    ?: return@dispatchTool textToolResult("DITOLAK: field 'strokes' wajib.", isError = true)
+                val envelope = JSONObject().put("phase", "SHADING").put("diagnosis", "Simulasi MCP").put("strokes", strokesArr)
+                val parsed = TolerantStrokeParser.parse(envelope.toString())
+                if (parsed !is ParseResult.Success) {
+                    return@dispatchTool textToolResult("Parse error", isError = true)
+                }
+                val validation = StrokeValidator.validateBatch(parsed.envelope.strokes, macroFormsReady = true, allowInternalScaffold = false)
+                if (validation.validStrokes.isEmpty()) {
+                    return@dispatchTool textToolResult("Tidak ada stroke valid untuk disimulasikan", isError = true)
+                }
+                val plan = host.getActivePlan()
+                val target = com.example.composition.TargetFieldGenerator.buildForTheme(plan?.theme ?: "Potret").darkness
+                val current = com.example.composition.StrokeSimulator.rasterize(com.example.composition.DarknessGrid(), plan?.executableStrokes ?: emptyList())
+                val commit = com.example.composition.StrokeSimulator.tryCommit(current, target, validation.validStrokes)
+                val summary = JSONObject().put("accepted", commit.accepted).put("errorBefore", commit.errorBefore.toDouble()).put("errorAfter", commit.errorAfter.toDouble()).put("reason", commit.reason)
+                textToolResult(summary.toString(2), isError = false)
             }
 
             "pause_drawing" -> textToolResult(host.pauseOrResume(), isError = false)
@@ -204,6 +261,13 @@ class McpBridgeEngine(
                 if (gx !in 0f..50f || gy !in 0f..50f) {
                     return textToolResult("DITOLAK: x/y wajib dalam rentang grid 0..50.", isError = true)
                 }
+                val activeBounds = cal.activeGridBounds()
+                if (activeBounds != null && !activeBounds.contains(gx, gy)) {
+                    return textToolResult(
+                        "DITOLAK region: titik ($gx, $gy) berada di luar region gambar aktif ${activeBounds.formatRange()}.",
+                        isError = true
+                    )
+                }
                 com.example.domain.NormalizedPoint(
                     x = canvas.left + (gx / 50f) * canvas.width,
                     y = canvas.top + (gy / 50f) * canvas.height
@@ -246,6 +310,7 @@ class McpBridgeEngine(
         val replacePlan = args.optBoolean("replace_plan", false)
         val macroReady = args.optBoolean("macro_forms_ready", true)
         val label = args.optString("label", "MCP Vision AI").ifBlank { "MCP Vision AI" }
+        val activeBounds = cal.activeGridBounds()
 
         // Bungkus ke envelope standar AI Brush agar parser toleran & validator ketat IDENTIK
         val envelope = JSONObject()
@@ -263,14 +328,22 @@ class McpBridgeEngine(
             commands = parsed.envelope.strokes,
             macroFormsReady = macroReady,
             allowInternalScaffold = false,
-            idPrefix = "mcp"
+            idPrefix = "mcp",
+            allowedGridBounds = activeBounds
         )
+        if (activeBounds != null && validation.issues.isNotEmpty()) {
+            val details = validation.issues.take(5).joinToString("; ") { it.message }
+            return textToolResult(
+                "DITOLAK validator (region aktif ${activeBounds.formatRange()}): $details",
+                isError = true
+            )
+        }
         if (validation.validStrokes.isEmpty()) {
             val details = validation.issues.take(5).joinToString("; ") { it.message }
             return textToolResult("DITOLAK validator: $details", isError = true)
         }
 
-        // Periksa SafetyGuard keras per stroke (zona terlarang, luar canvas, internalOnly)
+        // Periksa SafetyGuard keras per stroke (zona terlarang, luar canvas, internalOnly, region aktif)
         val safeStrokes = validation.validStrokes.filter { s ->
             SafetyGuard.checkStroke(s, cal) is SafetyVerdict.Allowed
         }
@@ -288,13 +361,70 @@ class McpBridgeEngine(
                 isError = true
             )
         } else {
+            val optionalReply = args.optString("reply", "").trim()
+            if (optionalReply.isNotEmpty()) {
+                val agentName = args.optString("agent_name", "Muse").trim().ifBlank { "Muse" }
+                host.addAgentChatReply(agentName, optionalReply.take(600))
+            }
             val summary = JSONObject()
                 .put("accepted", safeStrokes.size)
                 .put("blockedBySafetyGuard", blockedCount)
                 .put("validationIssues", validation.issues.size)
+                .put("regionLabel", cal.regionSummaryLabel())
                 .put("message", submitRes.getOrThrow())
             textToolResult(summary.toString(), isError = false)
         }
+    }
+
+    private fun handleGetChatMessages(args: JSONObject): JSONObject {
+        val sinceId = args.optInt("since_id", 0).coerceAtLeast(0)
+        val limit = args.optInt("limit", 20).coerceIn(1, 50)
+        val markRead = args.optBoolean("mark_read", true)
+        val messages = host.getChatMessages(sinceId = sinceId, limit = limit)
+        val unreadUser = messages.filter { it.sender == ChatSender.USER && !it.readByAgent }
+        if (markRead) {
+            val maxUserId = messages.filter { it.sender == ChatSender.USER }.maxOfOrNull { it.id }
+            if (maxUserId != null) {
+                host.markUserMessagesReadByAgent(maxUserId)
+            }
+        }
+        val arr = JSONArray()
+        for (m in messages) {
+            arr.put(
+                JSONObject()
+                    .put("id", m.id)
+                    .put("sender", m.sender.name.lowercase())
+                    .put("author", m.author)
+                    .put("text", m.text)
+                    .put("timestampMs", m.timestampMs)
+                    .put("readByAgent", m.readByAgent || (markRead && m.sender == ChatSender.USER))
+            )
+        }
+        val payload = JSONObject()
+            .put("messages", arr)
+            .put("count", messages.size)
+            .put("unreadUserCount", unreadUser.size)
+            .put("latestUserMessage", messages.lastOrNull { it.sender == ChatSender.USER }?.text ?: JSONObject.NULL)
+        return textToolResult(payload.toString(2), isError = false)
+    }
+
+    private fun handleSendChatReply(args: JSONObject): JSONObject {
+        val message = args.optString("message", "").trim()
+        if (message.isEmpty()) {
+            return textToolResult(
+                "DITOLAK: field 'message' wajib diisi dan tidak boleh kosong.",
+                isError = true
+            )
+        }
+        val agentName = args.optString("agent_name", "Muse").trim().ifBlank { "Muse" }.take(32)
+        val saved = host.addAgentChatReply(agentName, message.take(600))
+            ?: return textToolResult("Gagal mengirim balasan ke composer pill.", isError = true)
+        val payload = JSONObject()
+            .put("delivered", true)
+            .put("messageId", saved.id)
+            .put("agentName", saved.author)
+            .put("text", saved.text)
+        return textToolResult(payload.toString(), isError = false)
     }
 
     private fun NormalizedRect.toJson(): JSONObject =

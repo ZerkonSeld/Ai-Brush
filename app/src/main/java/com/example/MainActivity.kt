@@ -188,6 +188,7 @@ fun AiBrushApp(
                     embeddedTailscaleState = embeddedTailscaleState,
                     onPromptChange = viewModel::setThemePrompt,
                     onBudgetModeChange = viewModel::setBudgetMode,
+                    onArtStyleChange = viewModel::setArtStyle,
                     onImportReference = viewModel::importReferenceAndTrace,
                     onRunAiPlan = viewModel::runAiVisionPlan,
                     onRunFallback = { viewModel.generateFallbackPreview(uiState.themePrompt, switchTab = true) },
@@ -218,7 +219,9 @@ fun AiBrushApp(
                     onClearForbiddenZones = viewModel::clearForbiddenZones,
                     onApplyRobloxPreset = viewModel::applyRobloxSpeedDrawPreset,
                     onConfirmSave = viewModel::confirmAndSaveCalibration,
-                    onReset = viewModel::resetCalibration
+                    onReset = viewModel::resetCalibration,
+                    onSelectDrawRegionPreset = viewModel::selectDrawRegionPreset,
+                    onSetCustomDrawRegionScreen = viewModel::setCustomDrawRegionFromScreen
                 )
                 StudioTab.PREVIEW -> PreviewScreen(
                     uiState = uiState,
@@ -231,7 +234,8 @@ fun AiBrushApp(
                         }
                     },
                     onToggleScaffold = viewModel::toggleScaffoldOverlay,
-                    onToggleTarget = viewModel::toggleTargetComparison
+                    onToggleTarget = viewModel::toggleTargetComparison,
+                    onPreviewModeChange = viewModel::setPreviewDisplayMode
                 )
             }
         }

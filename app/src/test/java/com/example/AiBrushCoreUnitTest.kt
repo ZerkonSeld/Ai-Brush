@@ -404,4 +404,86 @@ class AiBrushCoreUnitTest {
         assertTrue(overlayDrawBlockReason(true, 10, ready, false)!!.contains("Accessibility"))
     }
 
+    // ---------- Pembatasan Region Gambar (positif & negatif) ----------
+
+    @Test
+    fun `draw region defaults to full canvas, preserves across scan, and rejects out-of-region strokes cleanly`() {
+        val base = CalibrationMap(
+            canvas = NormalizedRect(0.1f, 0.1f, 0.9f, 0.9f),
+            confirmedByUser = true
+        )
+        assertFalse(base.drawRegionEnabled)
+        assertNull(base.activeGridBounds())
+        assertEquals("Penuh", base.regionSummaryLabel())
+
+        // Aktifkan preset Tengah -> grid [X:10..40, Y:10..40]
+        val centerRestricted = base.copy(
+            drawRegionEnabled = true,
+            allowedDrawRegion = com.example.domain.DrawRegionPreset.CENTER.rect
+        )
+        val bounds = centerRestricted.activeGridBounds()
+        assertNotNull(bounds)
+        assertEquals(10f, bounds!!.minX, 0.01f)
+        assertEquals(40f, bounds.maxX, 0.01f)
+        assertEquals("Tengah", centerRestricted.regionSummaryLabel())
+
+        // Scan ulang harus mempertahankan region aktif
+        val scanned = CalibrationMap(canvas = NormalizedRect(0.08f, 0.12f, 0.92f, 0.88f))
+        val merged = centerRestricted.mergedWithScan(scanned)
+        assertTrue(merged.drawRegionEnabled)
+        assertEquals("Tengah", merged.regionSummaryLabel())
+
+        // Konversi kotak layar ke region relatif canvas
+        val rel = base.screenRegionToCanvasRelative(NormalizedRect(0.1f, 0.1f, 0.5f, 0.5f))
+        assertNotNull(rel)
+        assertEquals(0f, rel!!.left, 0.01f)
+        assertEquals(0.5f, rel.right, 0.01f)
+
+        // Validator POSITIVE: stroke di dalam [10..40, 10..40]
+        val insideCmd = RawStrokeCommand(
+            points = listOf(GridPoint(15f, 15f), GridPoint(35f, 35f)),
+            phase = "CONTOUR",
+            region = "center_obj",
+            targetValue = 0.8f,
+            directionDeg = 45f,
+            reason = "Stroke di dalam region tengah"
+        )
+        val okRes = StrokeValidator.validateBatch(listOf(insideCmd), macroFormsReady = true, allowedGridBounds = bounds)
+        assertTrue(okRes.issues.isEmpty())
+        assertEquals(1, okRes.validStrokes.size)
+
+        // Validator NEGATIVE: stroke di luar [10..40, 10..40] wajib ditolak dengan alasan jelas
+        val outsideCmd = RawStrokeCommand(
+            points = listOf(GridPoint(2f, 15f), GridPoint(18f, 15f)),
+            phase = "CONTOUR",
+            region = "left_edge",
+            targetValue = 0.8f,
+            directionDeg = 0f,
+            reason = "Stroke keluar ke kiri region"
+        )
+        val badRes = StrokeValidator.validateBatch(listOf(outsideCmd), macroFormsReady = true, allowedGridBounds = bounds)
+        assertTrue(badRes.validStrokes.isEmpty())
+        assertTrue(badRes.issues.any { it.message.contains("luar region gambar aktif") && it.message.contains("10..40") })
+
+        // SafetyGuard checkStroke & checkTap juga memblokir luar region, sambil tetap menjaga zona terlarang
+        val badStroke = ValidatedStroke(
+            id = "out_reg",
+            points = listOf(GridPoint(2f, 20f), GridPoint(15f, 20f)),
+            phase = DrawPhase.CONTOUR,
+            decision = StrokeDecision("out", 0.8f, 0f, "Keluar region"),
+            internalOnly = false,
+            widthGrid = 0.5f,
+            pressure = 0.8f
+        )
+        val guardStroke = SafetyGuard.checkStroke(badStroke, centerRestricted)
+        assertTrue(guardStroke is SafetyVerdict.Blocked)
+        assertTrue((guardStroke as SafetyVerdict.Blocked).reason.contains("region gambar aktif"))
+
+        val guardTapOut = SafetyGuard.checkTap(NormalizedPoint(0.15f, 0.5f), centerRestricted, targetLabel = "canvas")
+        assertTrue(guardTapOut is SafetyVerdict.Blocked)
+
+        val guardTapForbidden = SafetyGuard.checkTap(NormalizedPoint(0.5f, 0.5f), centerRestricted, targetLabel = "Submit")
+        assertTrue(guardTapForbidden is SafetyVerdict.Blocked)
+    }
+
 }

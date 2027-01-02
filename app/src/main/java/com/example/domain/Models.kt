@@ -1,7 +1,19 @@
 package com.example.domain
 
+enum class DrawArtStyle(val label: String) {
+    INK_REALISM("Ink Realis"),
+    BALLPOINT_HATCH("Ballpoint Arsir")
+}
+
+enum class PreviewDisplayMode(val label: String) {
+    FINAL("Preview"),
+    TARGET("Target"),
+    ERROR_GRID("Error Grid")
+}
+
 /**
  * Tahap komposisi bertahap seperti manusia.
+
  * CONSTRUCTION selalu internalOnly = true dan dilarang digambar ke canvas final.
  * DETAIL dilarang sebelum bentuk besar (macroFormsReady) terverifikasi benar.
  */
@@ -89,6 +101,39 @@ data class ValidatedStroke(
     val colorHex: Long = 0xFF17171CL
 )
 
+/** Batas region aktif pada grid 50x50 untuk pembatasan gambar agent. */
+data class GridRegionBounds(
+    val minX: Float,
+    val minY: Float,
+    val maxX: Float,
+    val maxY: Float
+) {
+    fun contains(x: Float, y: Float, eps: Float = 0.05f): Boolean =
+        x in (minX - eps)..(maxX + eps) && y in (minY - eps)..(maxY + eps)
+
+    fun formatRange(): String {
+        fun fmt(v: Float): String {
+            val rounded = kotlin.math.round(v)
+            return if (kotlin.math.abs(v - rounded) < 0.05f) {
+                rounded.toInt().toString()
+            } else {
+                String.format(java.util.Locale.US, "%.1f", v)
+            }
+        }
+        return "[X:${fmt(minX)}..${fmt(maxX)}, Y:${fmt(minY)}..${fmt(maxY)}]"
+    }
+}
+
+/** Preset cepat area gambar relatif terhadap canvas terkalibrasi (0..1). */
+enum class DrawRegionPreset(val label: String, val rect: NormalizedRect?) {
+    FULL("Penuh", null),
+    CENTER("Tengah", NormalizedRect(0.20f, 0.20f, 0.80f, 0.80f)),
+    LEFT("Kiri", NormalizedRect(0.00f, 0.00f, 0.50f, 1.00f)),
+    RIGHT("Kanan", NormalizedRect(0.50f, 0.00f, 1.00f, 1.00f)),
+    TOP("Atas", NormalizedRect(0.00f, 0.00f, 1.00f, 0.50f)),
+    BOTTOM("Bawah", NormalizedRect(0.00f, 0.50f, 1.00f, 1.00f))
+}
+
 /**
  * Hasil persepsi piksel screenshot.
  * Elemen yang tidak terlihat jelas WAJIB null (jangan menebak).
@@ -103,10 +148,80 @@ data class CalibrationMap(
     val confirmedByUser: Boolean = false,
     val sourceWidth: Int = 0,
     val sourceHeight: Int = 0,
-    val notes: List<String> = emptyList()
+    val notes: List<String> = emptyList(),
+    val drawRegionEnabled: Boolean = false,
+    val allowedDrawRegion: NormalizedRect? = null
 ) {
+    val hasReasonableCanvas: Boolean
+        get() = canvas != null &&
+            canvas.width >= 0.25f &&
+            canvas.height >= 0.25f
+
     val isReadyForExecution: Boolean
         get() = confirmedByUser && canvas != null && canvas.width > 0.05f && canvas.height > 0.05f
+
+    /** Region gambar ternormalisasi relatif terhadap canvas (0..1), atau null bila seluruh canvas aktif. */
+    fun normalizedDrawRegionClamped(): NormalizedRect? {
+        if (!drawRegionEnabled) return null
+        val r = allowedDrawRegion ?: return null
+        val l = minOf(r.left, r.right).coerceIn(0f, 0.92f)
+        val t = minOf(r.top, r.bottom).coerceIn(0f, 0.92f)
+        val ri = maxOf(r.left, r.right).coerceIn((l + 0.08f).coerceAtMost(1f), 1f)
+        val b = maxOf(r.top, r.bottom).coerceIn((t + 0.08f).coerceAtMost(1f), 1f)
+        return NormalizedRect(l, t, ri, b)
+    }
+
+    /** Batas grid 50x50 yang boleh digambar agent saat pembatasan region aktif; null = seluruh 0..50. */
+    fun activeGridBounds(): GridRegionBounds? {
+        val r = normalizedDrawRegionClamped() ?: return null
+        if (r.left <= 0.005f && r.top <= 0.005f && r.right >= 0.995f && r.bottom >= 0.995f) {
+            return null
+        }
+        return GridRegionBounds(
+            minX = r.left * 50f,
+            minY = r.top * 50f,
+            maxX = r.right * 50f,
+            maxY = r.bottom * 50f
+        )
+    }
+
+    /** Petakan region gambar ke koordinat layar (0..1) berdasarkan canvas terkalibrasi. */
+    fun screenAllowedDrawRect(): NormalizedRect? {
+        val c = canvas ?: return null
+        val r = normalizedDrawRegionClamped() ?: return null
+        return NormalizedRect(
+            left = c.left + r.left * c.width,
+            top = c.top + r.top * c.height,
+            right = c.left + r.right * c.width,
+            bottom = c.top + r.bottom * c.height
+        )
+    }
+
+    /** Konversi kotak koordinat layar (0..1) menjadi region relatif canvas (0..1); null bila di luar canvas / terlalu kecil. */
+    fun screenRegionToCanvasRelative(screenRect: NormalizedRect): NormalizedRect? {
+        val c = canvas ?: return null
+        if (c.width <= 0.05f || c.height <= 0.05f) return null
+        val sl = maxOf(minOf(screenRect.left, screenRect.right), c.left)
+        val st = maxOf(minOf(screenRect.top, screenRect.bottom), c.top)
+        val sr = minOf(maxOf(screenRect.left, screenRect.right), c.right)
+        val sb = minOf(maxOf(screenRect.top, screenRect.bottom), c.bottom)
+        val rl = ((sl - c.left) / c.width).coerceIn(0f, 1f)
+        val rt = ((st - c.top) / c.height).coerceIn(0f, 1f)
+        val rr = ((sr - c.left) / c.width).coerceIn(0f, 1f)
+        val rb = ((sb - c.top) / c.height).coerceIn(0f, 1f)
+        if ((rr - rl) < 0.08f || (rb - rt) < 0.08f) return null
+        return NormalizedRect(rl, rt, rr, rb)
+    }
+
+    fun regionSummaryLabel(): String {
+        val r = normalizedDrawRegionClamped() ?: return DrawRegionPreset.FULL.label
+        val matched = DrawRegionPreset.entries.firstOrNull { p ->
+            p.rect != null && p.rect.approxEquals(r, tolerance = 0.025f)
+        }
+        if (matched != null) return matched.label
+        val g = activeGridBounds() ?: return DrawRegionPreset.FULL.label
+        return "${g.minX.toInt()}..${g.maxX.toInt()},${g.minY.toInt()}..${g.maxY.toInt()}"
+    }
 }
 
 /** Canvas hasil scan dianggap sama bila tiap tepi bergeser <= toleransi (fraksi layar). */
@@ -115,10 +230,6 @@ fun NormalizedRect.approxEquals(other: NormalizedRect, tolerance: Float = 0.03f)
         kotlin.math.abs(top - other.top) <= tolerance &&
         kotlin.math.abs(right - other.right) <= tolerance &&
         kotlin.math.abs(bottom - other.bottom) <= tolerance
-
-/** Canvas hasil scan masuk akal: cukup besar untuk digambar, bukan serpihan deteksi. */
-val CalibrationMap.hasReasonableCanvas: Boolean
-    get() = canvas != null && canvas.width >= 0.25f && canvas.height >= 0.25f
 
 /**
  * Auto-konfirmasi canvas hasil scan yang masuk akal, supaya pengguna tidak
@@ -131,10 +242,13 @@ fun CalibrationMap.autoConfirmedIfReasonable(): CalibrationMap =
 /**
  * Gabung hasil scan ke kalibrasi aktif. Canvas terdeteksi yang masuk akal
  * langsung terkonfirmasi otomatis (scan dari pill cukup, tanpa ke aplikasi);
- * canvas kecil/ragu tetap belum terkonfirmasi.
+ * pengaturan region gambar aktif tetap dipertahankan.
  */
 fun CalibrationMap.mergedWithScan(scanned: CalibrationMap): CalibrationMap =
-    scanned.autoConfirmedIfReasonable()
+    scanned.autoConfirmedIfReasonable().copy(
+        drawRegionEnabled = drawRegionEnabled,
+        allowedDrawRegion = allowedDrawRegion
+    )
 
 /** Alasan spesifik tombol Gambar overlay tidak bisa jalan; null = boleh menggambar. */
 fun overlayDrawBlockReason(

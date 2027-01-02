@@ -57,7 +57,9 @@ class LocalPreferences(context: Context) {
             blackColor = readPoint(KEY_BLACK_COLOR),
             sizeSlider = readRect(KEY_SIZE_SLIDER),
             forbiddenZones = readRectList(KEY_FORBIDDEN_ZONES),
-            confirmedByUser = true
+            confirmedByUser = true,
+            drawRegionEnabled = prefs.getBoolean(KEY_DRAW_REGION_ENABLED, false),
+            allowedDrawRegion = readRect(KEY_DRAW_REGION_RECT)
         )
     }
 
@@ -71,6 +73,8 @@ class LocalPreferences(context: Context) {
         writePoint(editor, KEY_BLACK_COLOR, map.blackColor)
         writeRect(editor, KEY_SIZE_SLIDER, map.sizeSlider)
         writeRectList(editor, KEY_FORBIDDEN_ZONES, map.forbiddenZones)
+        editor.putBoolean(KEY_DRAW_REGION_ENABLED, map.drawRegionEnabled)
+        writeRect(editor, KEY_DRAW_REGION_RECT, map.allowedDrawRegion)
         editor.apply()
     }
 
@@ -83,6 +87,8 @@ class LocalPreferences(context: Context) {
             .remove(KEY_BLACK_COLOR)
             .remove(KEY_SIZE_SLIDER)
             .remove(KEY_FORBIDDEN_ZONES)
+            .remove(KEY_DRAW_REGION_ENABLED)
+            .remove(KEY_DRAW_REGION_RECT)
             .apply()
     }
 
@@ -144,6 +150,8 @@ class LocalPreferences(context: Context) {
         private const val KEY_BLACK_COLOR = "cal_black_color"
         private const val KEY_SIZE_SLIDER = "cal_size_slider"
         private const val KEY_FORBIDDEN_ZONES = "cal_forbidden_zones"
+        private const val KEY_DRAW_REGION_ENABLED = "cal_draw_region_enabled"
+        private const val KEY_DRAW_REGION_RECT = "cal_draw_region_rect"
         private const val KEY_MCP_FUNNEL_ENABLED = "mcp_funnel_enabled"
         private const val KEY_MCP_FUNNEL_URL = "mcp_funnel_url"
         private const val KEY_MCP_AUTH_TOKEN = "mcp_auth_token"

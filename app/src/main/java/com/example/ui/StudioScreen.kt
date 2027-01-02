@@ -71,6 +71,7 @@ fun StudioScreen(
     embeddedTailscaleState: com.example.mcp.EmbeddedTailscaleState,
     onPromptChange: (String) -> Unit,
     onBudgetModeChange: (DrawBudgetMode) -> Unit,
+    onArtStyleChange: (com.example.domain.DrawArtStyle) -> Unit,
     onImportReference: (Uri) -> Unit,
     onRunAiPlan: () -> Unit,
     onRunFallback: () -> Unit,
@@ -248,6 +249,22 @@ fun StudioScreen(
                                 onClick = { onBudgetModeChange(mode) },
                                 label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
                                 modifier = Modifier.testTag("budget_chip_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.example.domain.DrawArtStyle.entries.forEach { style ->
+                            androidx.compose.material3.FilterChip(
+                                selected = uiState.artStyle == style,
+                                onClick = { onArtStyleChange(style) },
+                                label = { Text(style.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("art_style_chip_${style.name.lowercase()}")
                             )
                         }
                     }

@@ -55,6 +55,7 @@ fun PreviewScreen(
     onRetry: () -> Unit,
     onToggleScaffold: () -> Unit,
     onToggleTarget: () -> Unit,
+    onPreviewModeChange: (com.example.domain.PreviewDisplayMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val plan = uiState.plan
@@ -112,12 +113,12 @@ fun PreviewScreen(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (uiState.targetPreviewBitmap != null) {
+                    com.example.domain.PreviewDisplayMode.entries.forEach { mode ->
                         FilterChip(
-                            selected = uiState.showTargetInPreview,
-                            onClick = onToggleTarget,
-                            label = { Text("Target", style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.testTag("toggle_target_chip")
+                            selected = uiState.previewDisplayMode == mode,
+                            onClick = { onPreviewModeChange(mode) },
+                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("preview_mode_chip_${mode.name.lowercase()}")
                         )
                     }
                     if (plan.internalScaffold.isNotEmpty()) {

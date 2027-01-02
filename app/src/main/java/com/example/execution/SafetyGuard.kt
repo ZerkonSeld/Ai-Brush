@@ -78,6 +78,11 @@ object SafetyGuard {
         if (!canvas.contains(point.x, point.y)) {
             return SafetyVerdict.Blocked("Titik (${point.x}, ${point.y}) di luar area canvas")
         }
+        val activeRegion = calibration.screenAllowedDrawRect()
+        if (activeRegion != null && !activeRegion.contains(point.x, point.y)) {
+            val range = calibration.activeGridBounds()?.formatRange() ?: "terpilih"
+            return SafetyVerdict.Blocked("Titik (${String.format(Locale.US, "%.2f", point.x)}, ${String.format(Locale.US, "%.2f", point.y)}) di luar region gambar aktif $range")
+        }
         val hitForbidden = calibration.forbiddenZones.firstOrNull { it.contains(point.x, point.y) }
         if (hitForbidden != null) {
             return SafetyVerdict.Blocked("Titik berada di zona tombol terlarang")
@@ -100,11 +105,17 @@ object SafetyGuard {
         if (stroke.points.size < 2) {
             return SafetyVerdict.Blocked("Stroke memiliki kurang dari 2 titik")
         }
+        val gridBounds = calibration.activeGridBounds()
         for (p in stroke.points) {
             val nx = canvas.left + (p.x / 50f) * canvas.width
             val ny = canvas.top + (p.y / 50f) * canvas.height
             if (!canvas.contains(nx, ny)) {
                 return SafetyVerdict.Blocked("Titik stroke keluar dari batas canvas")
+            }
+            if (gridBounds != null && !gridBounds.contains(p.x, p.y)) {
+                return SafetyVerdict.Blocked(
+                    "Titik stroke (${String.format(Locale.US, "%.1f", p.x)}, ${String.format(Locale.US, "%.1f", p.y)}) di luar region gambar aktif ${gridBounds.formatRange()}"
+                )
             }
             if (calibration.forbiddenZones.any { it.contains(nx, ny) }) {
                 return SafetyVerdict.Blocked("Jalur stroke melintasi zona tombol terlarang")

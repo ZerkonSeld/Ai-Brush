@@ -150,6 +150,20 @@ data class CapturedFrame(
     val darknessMean: Float
 )
 
+enum class ChatSender {
+    USER,
+    AGENT
+}
+
+data class McpChatMessage(
+    val id: Int,
+    val sender: ChatSender,
+    val author: String,
+    val text: String,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val readByAgent: Boolean = false
+)
+
 /** Kontrak penghubung antara server MCP dan runtime AI Brush. */
 interface McpHostBridge {
     fun getCalibration(): CalibrationMap
@@ -165,6 +179,9 @@ interface McpHostBridge {
     ): Result<String>
     fun pauseOrResume(): String
     fun stopDrawing(): String
+    fun getChatMessages(sinceId: Int = 0, limit: Int = 20): List<McpChatMessage> = emptyList()
+    fun addAgentChatReply(agentName: String, message: String): McpChatMessage? = null
+    fun markUserMessagesReadByAgent(upToId: Int) {}
 }
 
 /** Definisi tool MCP resmi (JSON Schema) untuk host Vision AI eksternal. */
@@ -246,6 +263,18 @@ object McpToolDefinitions {
                                 .put("description", "Label singkat batch dari AI vision.")
                         )
                         .put(
+                            "reply",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Balasan teks singkat opsional untuk ditampilkan langsung di composer chat pill.")
+                        )
+                        .put(
+                            "agent_name",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Nama agent pengirim (default: Muse).")
+                        )
+                        .put(
                             "replace_plan",
                             JSONObject()
                                 .put("type", "boolean")
@@ -261,7 +290,7 @@ object McpToolDefinitions {
                             "strokes",
                             JSONObject()
                                 .put("type", "array")
-                                .put("description", "Daftar perintah stroke grid 50x50 (minimal 2 titik per stroke).")
+                                .put("description", "Daftar perintah stroke grid 50x50 (minimal 2 titik per stroke). Wajib berada di dalam allowedDrawRegionGrid bila pembatasan region aktif.")
                                 .put(
                                     "items",
                                     JSONObject()
@@ -286,10 +315,77 @@ object McpToolDefinitions {
             )
             put(
                 tool(
+                    name = "get_chat_messages",
+                    description = "Membaca pesan/perintah gambar terbaru yang diketik pengguna di composer chat pill floating brush (untuk Muse dan agent MCP lain).",
+                    properties = JSONObject()
+                        .put(
+                            "since_id",
+                            JSONObject()
+                                .put("type", "integer")
+                                .put("description", "Opsional: hanya ambil pesan dengan id lebih besar dari since_id.")
+                        )
+                        .put(
+                            "limit",
+                            JSONObject()
+                                .put("type", "integer")
+                                .put("description", "Batas jumlah pesan terbaru (1..50, default 20).")
+                        )
+                        .put(
+                            "mark_read",
+                            JSONObject()
+                                .put("type", "boolean")
+                                .put("description", "Tandai pesan pengguna sudah dibaca agent (default true).")
+                        ),
+                    required = emptyList()
+                )
+            )
+            put(
+                tool(
+                    name = "send_chat_reply",
+                    description = "Mengirim balasan chat atau pembaruan status dari Muse/agent MCP langsung ke composer pill floating brush pengguna.",
+                    properties = JSONObject()
+                        .put(
+                            "message",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Isi balasan teks singkat yang jelas untuk pengguna.")
+                        )
+                        .put(
+                            "agent_name",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Nama agent pengirim (opsional, default 'Muse').")
+                        ),
+                    required = listOf("message")
+                )
+            )
+            put(
+                tool(
                     name = "list_active_plan",
                     description = "Mengembalikan ringkasan rencana gambar yang sedang aktif di Preview (jumlah stroke, tahap, error MSE).",
                     properties = JSONObject(),
                     required = emptyList()
+                )
+            )
+            put(
+                tool(
+                    name = "get_scene_ir",
+                    description = "Membaca Scene IR dan Error Grid terkini (daftar region defisit gelap terbesar, status macroFormsReady, dan ROI fokus berikutnya) agar agent MCP dapat merencanakan urutan coarse-to-fine secara presisi.",
+                    properties = JSONObject(),
+                    required = emptyList()
+                )
+            )
+            put(
+                tool(
+                    name = "simulate_strokes",
+                    description = "Menguji batch stroke pada simulasi grid internal untuk memverifikasi apakah error MSE turun nyata sebelum dikomit ke canvas nyata.",
+                    properties = JSONObject().put(
+                        "strokes",
+                        JSONObject()
+                            .put("type", "array")
+                            .put("description", "Daftar perintah stroke grid 50x50 yang akan disimulasikan.")
+                    ),
+                    required = listOf("strokes")
                 )
             )
             put(

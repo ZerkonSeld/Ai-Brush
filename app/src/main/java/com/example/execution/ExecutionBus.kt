@@ -2,15 +2,19 @@ package com.example.execution
 
 import com.example.domain.CalibrationMap
 import com.example.domain.DrawBudgetMode
+import com.example.domain.DrawRegionPreset
 import com.example.domain.ExecutionPlan
 import com.example.domain.ExecutionStatus
+import com.example.domain.NormalizedRect
 import com.example.domain.autoConfirmedIfReasonable
 import com.example.domain.mergedWithScan
 import com.example.domain.overlayDrawBlockReason
 import com.example.domain.ValidatedStroke
 import com.example.mcp.CapturedFrame
+import com.example.mcp.ChatSender
 import com.example.mcp.LocalMcpServer
 import com.example.mcp.McpBridgeEngine
+import com.example.mcp.McpChatMessage
 import com.example.mcp.McpFunnelConfig
 import com.example.mcp.McpHostBridge
 import com.example.mcp.McpServerState
@@ -21,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Bus status eksekusi jujur antara UI, Floating Brush Overlay, MCP Server lokal,
@@ -50,6 +55,16 @@ object ExecutionBus {
     private val _funnelConfig = MutableStateFlow(McpFunnelConfig())
     val funnelConfig: StateFlow<McpFunnelConfig> = _funnelConfig.asStateFlow()
 
+    private val chatLock = Any()
+    private val nextChatId = AtomicInteger(1)
+    private const val MAX_CHAT_MESSAGES = 60
+
+    private val _chatMessages = MutableStateFlow<List<McpChatMessage>>(emptyList())
+    val chatMessages: StateFlow<List<McpChatMessage>> = _chatMessages.asStateFlow()
+
+    private val _unreadAgentReplyCount = MutableStateFlow(0)
+    val unreadAgentReplyCount: StateFlow<Int> = _unreadAgentReplyCount.asStateFlow()
+
     @Volatile
     private var activeService: AiBrushAccessibilityService? = null
 
@@ -67,6 +82,12 @@ object ExecutionBus {
 
     @Volatile
     var onCalibrationConfirmed: ((CalibrationMap) -> Unit)? = null
+
+    @Volatile
+    var onCalibrationChanged: ((CalibrationMap) -> Unit)? = null
+
+    @Volatile
+    var onStartFunnelRequested: (() -> Unit)? = null
 
     private val hostBridge = object : McpHostBridge {
         override fun getCalibration(): CalibrationMap {
@@ -153,15 +174,29 @@ object ExecutionBus {
             stop()
             return "Eksekusi dihentikan."
         }
+
+        override fun getChatMessages(sinceId: Int, limit: Int): List<McpChatMessage> =
+            this@ExecutionBus.getChatMessages(sinceId, limit)
+
+        override fun addAgentChatReply(agentName: String, message: String): McpChatMessage? =
+            postAgentChatReply(agentName, message)
+
+        override fun markUserMessagesReadByAgent(upToId: Int) =
+            this@ExecutionBus.markUserMessagesReadByAgent(upToId)
     }
 
     fun attachService(service: AiBrushAccessibilityService) {
         activeService = service
         _serviceConnected.value = true
         if (_floatingBrushEnabled.value) {
+            if (!_mcpState.value.isRunning) {
+                startMcpServer()
+            }
             service.setFloatingBrushVisible(true)
         }
-        service.updateFloatingBrushMcpState(_mcpState.value.isRunning)
+        service.updateFloatingBrushMcpState(_mcpState.value.isRunning, _funnelConfig.value.enabled && !_funnelConfig.value.publicBaseUrl.isNullOrBlank())
+        service.updateFloatingBrushRegion(_activeCalibration.value.regionSummaryLabel(), _activeCalibration.value.drawRegionEnabled)
+        service.updateFloatingBrushChat(_chatMessages.value, _unreadAgentReplyCount.value)
     }
 
     fun detachService() {
@@ -175,6 +210,119 @@ object ExecutionBus {
 
     fun syncCalibration(cal: CalibrationMap) {
         _activeCalibration.value = cal
+        activeService?.updateFloatingBrushRegion(cal.regionSummaryLabel(), cal.drawRegionEnabled)
+    }
+
+    fun sendUserChatMessage(rawText: String): McpChatMessage? {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return null
+        val msg = McpChatMessage(
+            id = nextChatId.getAndIncrement(),
+            sender = ChatSender.USER,
+            author = "Kamu",
+            text = clean.take(600),
+            readByAgent = false
+        )
+        synchronized(chatLock) {
+            _chatMessages.value = (_chatMessages.value + msg).takeLast(MAX_CHAT_MESSAGES)
+        }
+        activeService?.updateFloatingBrushChat(_chatMessages.value, _unreadAgentReplyCount.value)
+        return msg
+    }
+
+    fun postAgentChatReply(agentName: String, message: String): McpChatMessage? {
+        val clean = message.trim()
+        if (clean.isEmpty()) return null
+        val author = agentName.trim().ifBlank { "Muse" }.take(32)
+        val msg = McpChatMessage(
+            id = nextChatId.getAndIncrement(),
+            sender = ChatSender.AGENT,
+            author = author,
+            text = clean.take(600),
+            readByAgent = true
+        )
+        synchronized(chatLock) {
+            _chatMessages.value = (_chatMessages.value + msg).takeLast(MAX_CHAT_MESSAGES)
+            _unreadAgentReplyCount.value = _unreadAgentReplyCount.value + 1
+        }
+        activeService?.updateFloatingBrushChat(_chatMessages.value, _unreadAgentReplyCount.value)
+        return msg
+    }
+
+    fun getChatMessages(sinceId: Int = 0, limit: Int = 20): List<McpChatMessage> {
+        val cap = limit.coerceIn(1, MAX_CHAT_MESSAGES)
+        return _chatMessages.value
+            .filter { it.id > sinceId }
+            .takeLast(cap)
+    }
+
+    fun markUserMessagesReadByAgent(upToId: Int) {
+        synchronized(chatLock) {
+            _chatMessages.value = _chatMessages.value.map { msg ->
+                if (msg.sender == ChatSender.USER && msg.id <= upToId && !msg.readByAgent) {
+                    msg.copy(readByAgent = true)
+                } else {
+                    msg
+                }
+            }
+        }
+    }
+
+    fun markAgentRepliesSeenByUser() {
+        _unreadAgentReplyCount.value = 0
+        activeService?.updateFloatingBrushChat(_chatMessages.value, 0)
+    }
+
+    fun clearChatHistory() {
+        synchronized(chatLock) {
+            _chatMessages.value = emptyList()
+            _unreadAgentReplyCount.value = 0
+        }
+        activeService?.updateFloatingBrushChat(emptyList(), 0)
+    }
+
+    fun updateDrawRegionPreset(preset: DrawRegionPreset): CalibrationMap {
+        val cur = _activeCalibration.value
+        val updated = if (preset == DrawRegionPreset.FULL || preset.rect == null) {
+            cur.copy(drawRegionEnabled = false, allowedDrawRegion = null)
+        } else {
+            cur.copy(drawRegionEnabled = true, allowedDrawRegion = preset.rect)
+        }
+        _activeCalibration.value = updated
+        activeService?.updateFloatingBrushRegion(updated.regionSummaryLabel(), updated.drawRegionEnabled)
+        onCalibrationChanged?.invoke(updated)
+        if (updated.confirmedByUser) onCalibrationConfirmed?.invoke(updated)
+        return updated
+    }
+
+    fun setCustomDrawRegion(canvasRelativeRect: NormalizedRect): CalibrationMap {
+        val cur = _activeCalibration.value
+        val updated = cur.copy(
+            drawRegionEnabled = true,
+            allowedDrawRegion = canvasRelativeRect
+        )
+        val clamped = updated.normalizedDrawRegionClamped()
+        val finalCal = updated.copy(allowedDrawRegion = clamped)
+        _activeCalibration.value = finalCal
+        activeService?.updateFloatingBrushRegion(finalCal.regionSummaryLabel(), finalCal.drawRegionEnabled)
+        onCalibrationChanged?.invoke(finalCal)
+        if (finalCal.confirmedByUser) onCalibrationConfirmed?.invoke(finalCal)
+        return finalCal
+    }
+
+    fun setDrawRegionEnabled(enabled: Boolean): CalibrationMap {
+        val cur = _activeCalibration.value
+        val updated = if (!enabled) {
+            cur.copy(drawRegionEnabled = false)
+        } else {
+            val rect = cur.allowedDrawRegion ?: DrawRegionPreset.CENTER.rect
+            cur.copy(drawRegionEnabled = true, allowedDrawRegion = rect)
+        }
+        _activeCalibration.value = updated
+        activeService?.updateFloatingBrushRegion(updated.regionSummaryLabel(), updated.drawRegionEnabled)
+        onCalibrationChanged?.invoke(updated)
+        if (updated.confirmedByUser) onCalibrationConfirmed?.invoke(updated)
+        return updated
     }
 
     fun updateStatus(status: ExecutionStatus) {
@@ -223,9 +371,19 @@ object ExecutionBus {
 
     fun setFloatingBrushVisible(visible: Boolean): Boolean {
         _floatingBrushEnabled.value = visible
+        if (visible && !_mcpState.value.isRunning) {
+            startMcpServer()
+        }
         val svc = activeService ?: return false
         svc.setFloatingBrushVisible(visible)
         return true
+    }
+
+    fun requestStartFunnelFromOverlay() {
+        if (!_mcpState.value.isRunning) {
+            startMcpServer()
+        }
+        onStartFunnelRequested?.invoke()
     }
 
     fun reportOverlayError(reason: String) {
@@ -241,6 +399,10 @@ object ExecutionBus {
             requireToken = config.enabled || config.authToken.isNotBlank(),
             funnelEnabled = config.enabled,
             funnelEndpointUrl = if (config.enabled) config.publicEndpointUrl else null
+        )
+        activeService?.updateFloatingBrushMcpState(
+            _mcpState.value.isRunning,
+            config.enabled && !config.publicEndpointUrl.isNullOrBlank()
         )
     }
 
@@ -273,7 +435,11 @@ object ExecutionBus {
         mcpStateJob = busScope.launch {
             server.state.collect { st ->
                 _mcpState.value = st
-                activeService?.updateFloatingBrushMcpState(st.isRunning)
+                val fCfg = _funnelConfig.value
+                activeService?.updateFloatingBrushMcpState(
+                    st.isRunning,
+                    fCfg.enabled && !fCfg.publicEndpointUrl.isNullOrBlank()
+                )
             }
         }
         return server.start()
@@ -307,5 +473,19 @@ object ExecutionBus {
 
     fun stop() {
         activeService?.stopExecution()
+    }
+
+    fun bringAppToFront(context: android.content.Context) {
+        val intent = android.content.Intent(context, com.example.MainActivity::class.java).apply {
+            addFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        }
+        try {
+            (activeService ?: context).startActivity(intent)
+        } catch (_: Exception) {
+        }
     }
 }
