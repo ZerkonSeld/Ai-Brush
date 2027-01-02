@@ -1976,7 +1976,7 @@ class ExampleRobolectricTest {
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
         )!!
         assertTrue(init.contains("listChanged"))
-        assertTrue(init.contains("1.8.7"))
+        assertTrue(init.contains("1.8.8"))
         val list = engine.handleJsonRpc(
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
         )!!
@@ -2356,5 +2356,34 @@ class ExampleRobolectricTest {
         )
         assertEquals(t0 + 60_000, restoredChat.single().readAtMs)
         assertEquals(listOf("Claude"), restoredChat.single().readByAgents)
+    }
+
+    @Test
+    fun `template automation tanpa AI plan preview sama dengan yang digambar`() {
+        // Guide sintetis: separuh kiri gelap, kanan putih.
+        val cells = com.example.composition.TemplateGuide.CELLS
+        val values = FloatArray(cells * cells) { i -> if ((i % cells) < cells / 2) 0.9f else 0f }
+        val guide = com.example.composition.TemplateGuide(
+            name = "auto-test", createdAtMs = 1L,
+            target50 = FloatArray(2500) { 0.45f },
+            cellValue = values,
+            cellFlowDeg = FloatArray(cells * cells) { 90f }
+        )
+        val built = com.example.composition.AutoTemplate.buildPlan(guide, canvasAspect = 0.53f)
+        assertTrue(built.plan.executableStrokes.isNotEmpty())
+        assertEquals(false, built.plan.isAiGenerated)
+        assertTrue(built.plan.sourceLabel.contains("tanpa AI"))
+        // Plan yang sama untuk Preview & Gambar: stroke eksekusi = stroke plan.
+        assertEquals(built.plan.strokes.size, built.plan.executableStrokes.size)
+        // Hanya area bukan putih (kiri, x<=25 letterbox) yang digambar.
+        assertTrue(built.plan.executableStrokes.all { st -> st.points.all { it.x <= 26f } })
+        // Template tersimpan bisa dimuat lagi persis (daftar template Studio).
+        val tmp = java.io.File.createTempFile("auto-template", ".json")
+        com.example.composition.TemplateGuide.save(tmp, guide)
+        val loaded = com.example.composition.TemplateGuide.load(tmp)
+        assertEquals("auto-test", loaded!!.name)
+        val rebuilt = com.example.composition.AutoTemplate.buildPlan(loaded, canvasAspect = 0.53f)
+        assertEquals(built.plan.executableStrokes.size, rebuilt.plan.executableStrokes.size)
+        tmp.delete()
     }
 }

@@ -61,6 +61,8 @@ data class AiBrushUiState(
     val targetPreviewBitmap: Bitmap? = null,
     val importedField: HighResField? = null,
     val templateGuideName: String? = null,
+    val templateCollection: List<String> = emptyList(),
+    val templateUrl: String = "",
     val feedbackMessage: String? = null,
     val shouldAutoMinimize: Boolean = false,
     val pendingFunnelUrl: String? = null,
@@ -96,6 +98,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
         ExecutionBus.templateGuide.value?.let { guide ->
             _uiState.update { it.copy(templateGuideName = guide.name) }
         }
+        _uiState.update { it.copy(templateCollection = ExecutionBus.listSavedTemplates()) }
         val savedFunnel = prefs.loadMcpFunnelConfig()
         ExecutionBus.syncCalibration(_uiState.value.calibration)
         ExecutionBus.syncFunnelConfig(savedFunnel)
@@ -768,21 +771,78 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
             // Panduan template untuk agent: value map + flow arsir dari gambar acuan
             // yang sama, persisten, dibaca agent via MCP get_template_guide.
             ExecutionBus.syncTemplateGuide(result.second)
-            ExecutionBus.syncPlan(result.first.second)
+            ExecutionBus.saveActiveTemplateToCollection()
+            val auto = com.example.composition.AutoTemplate.buildPlan(result.second, budgetMode = mode)
+            ExecutionBus.syncPlan(auto.plan)
             _uiState.update {
                 it.copy(
                     importedField = result.first.first,
                     templateGuideName = result.second.name,
-                    plan = result.first.second,
-                    previewBitmap = result.first.third.first,
+                    plan = auto.plan,
+                    previewBitmap = renderToBitmap(auto.plan, includeScaffold = false, size = 800),
+                    templateCollection = ExecutionBus.listSavedTemplates(),
                     targetPreviewBitmap = result.first.third.second,
                     showTargetInPreview = false,
                     showInternalScaffoldInPreview = false,
                     isGeneratingPlan = false,
                     activeTab = StudioTab.PREVIEW,
-                    feedbackMessage = "Panduan template aktif untuk agent (value map + flow arsir) + ${result.first.second.executableStrokes.size} rantai ballpoint (${mode.label}). Agent membaca lewat get_template_guide."
+                    feedbackMessage = "Template automation tersimpan: ${auto.plan.executableStrokes.size} garis auto-trace. Preview ini yang digambar tombol Gambar, tanpa AI."
                 )
             }
+        }
+    }
+
+    fun setTemplateUrl(text: String) { _uiState.update { it.copy(templateUrl = text) } }
+
+    /** Decode link gambar -> template automation tersimpan -> Preview siap Gambar, tanpa AI/MCP. */
+    fun decodeTemplateFromUrl() {
+        val url = _uiState.value.templateUrl.trim()
+        if (url.isEmpty()) { _uiState.update { it.copy(feedbackMessage = "Tempel link gambar dulu.") }; return }
+        _uiState.update { it.copy(isGeneratingPlan = true, feedbackMessage = "Decode link gambar 560x560...") }
+        viewModelScope.launch {
+            val name = _uiState.value.themePrompt.ifBlank { "Template Link" }
+            val res = withContext(Dispatchers.IO) {
+                com.example.composition.TemplateFromUrl.fetchGuide(url, name)
+            }
+            res.onSuccess { activateAutoTemplate(it.guide) }
+            res.onFailure { e ->
+                _uiState.update { it.copy(isGeneratingPlan = false, feedbackMessage = "Decode link gagal: ${e.message}") }
+            }
+        }
+    }
+
+    /** Pakai template tersimpan dari daftar: auto-trace -> Preview -> tombol Gambar. */
+    fun useSavedTemplate(name: String) {
+        val guide = ExecutionBus.loadSavedTemplate(name)
+        if (guide == null) {
+            _uiState.update { it.copy(feedbackMessage = "Template '$name' tidak ditemukan.") }
+            return
+        }
+        _uiState.update { it.copy(isGeneratingPlan = true, feedbackMessage = "Auto-trace template '$name'...") }
+        viewModelScope.launch { activateAutoTemplate(guide) }
+    }
+
+    private suspend fun activateAutoTemplate(guide: com.example.composition.TemplateGuide) {
+        val mode = _uiState.value.budgetMode
+        val built = withContext(Dispatchers.Default) {
+            val auto = com.example.composition.AutoTemplate.buildPlan(guide, budgetMode = mode)
+            auto to renderToBitmap(auto.plan, includeScaffold = false, size = 800)
+        }
+        ExecutionBus.syncTemplateGuide(guide)
+        ExecutionBus.saveActiveTemplateToCollection()
+        ExecutionBus.syncPlan(built.first.plan)
+        _uiState.update {
+            it.copy(
+                templateGuideName = guide.name,
+                templateCollection = ExecutionBus.listSavedTemplates(),
+                plan = built.first.plan,
+                previewBitmap = built.second,
+                showTargetInPreview = false,
+                showInternalScaffoldInPreview = false,
+                isGeneratingPlan = false,
+                activeTab = StudioTab.PREVIEW,
+                feedbackMessage = "Template '${guide.name}' siap: ${built.first.plan.executableStrokes.size} garis. Tekan Gambar untuk menjalankan ke canvas, tanpa AI."
+            )
         }
     }
 

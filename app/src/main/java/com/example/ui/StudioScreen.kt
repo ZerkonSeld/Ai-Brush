@@ -73,6 +73,9 @@ fun StudioScreen(
     onBudgetModeChange: (DrawBudgetMode) -> Unit,
     onArtStyleChange: (com.example.domain.DrawArtStyle) -> Unit,
     onImportReference: (Uri) -> Unit,
+    onTemplateUrlChange: (String) -> Unit = {},
+    onDecodeTemplateUrl: () -> Unit = {},
+    onUseSavedTemplate: (String) -> Unit = {},
     onRunAiPlan: () -> Unit,
     onRunFallback: () -> Unit,
     onOpenCalibration: () -> Unit,
@@ -293,7 +296,7 @@ fun StudioScreen(
                         } else {
                             Icon(Icons.Default.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Tempel Gambar Acuan → Panduan Agent + Scribble")
+                            Text("Pilih Gambar → Template Automation")
                         }
                     }
 
@@ -302,6 +305,30 @@ fun StudioScreen(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.fillMaxWidth().testTag("speed_draw_risk_note")
                     )
+
+                    // Template Automation tanpa AI: link -> decode 560 -> tersimpan -> Preview -> Gambar
+                    OutlinedTextField(
+                        value = uiState.templateUrl,
+                        onValueChange = onTemplateUrlChange,
+                        label = { Text("Link gambar (https)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("template_url_field")
+                    )
+                    FilledTonalButton(
+                        onClick = onDecodeTemplateUrl,
+                        enabled = !uiState.isGeneratingPlan,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("decode_template_url_button")
+                    ) { Text("Decode Link → Template Automation") }
+                    if (uiState.templateCollection.isNotEmpty()) {
+                        Text("Template tersimpan (sudah auto-trace, tinggal Gambar):", style = MaterialTheme.typography.titleSmall)
+                        uiState.templateCollection.forEach { name ->
+                            OutlinedButton(
+                                onClick = { onUseSavedTemplate(name) },
+                                enabled = !uiState.isGeneratingPlan,
+                                modifier = Modifier.fillMaxWidth().testTag("saved_template_$name")
+                            ) { Text(name) }
+                        }
+                    }
 
                     if (uiState.templateGuideName != null) {
                         Text(

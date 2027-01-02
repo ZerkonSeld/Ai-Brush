@@ -62,6 +62,15 @@ object ExecutionBus {
             try { file.delete() } catch (_: Exception) {}
         }
     }
+    /** Simpan template aktif ke koleksi automation (muncul di daftar Studio). */
+    fun saveActiveTemplateToCollection(): Result<String> =
+        hostBridge.saveTemplateToCollection(_templateGuide.value?.name ?: "")
+
+    fun listSavedTemplates(): List<String> = hostBridge.listTemplateCollection()
+
+    fun loadSavedTemplate(name: String): com.example.composition.TemplateGuide? =
+        hostBridge.loadTemplateFromCollection(name)
+
     val activePlan: StateFlow<ExecutionPlan?> = _activePlan.asStateFlow()
 
     private val _activeCalibration = MutableStateFlow(CalibrationMap())
