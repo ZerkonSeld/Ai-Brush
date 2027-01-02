@@ -389,7 +389,12 @@ object TemplateTrace {
         val lv = levels.coerceIn(4, 6)
         val cells = TemplateGuide.CELLS
         val cellSize = 50f / cells
-        fun levelOf(v: Float): Int = (v.coerceIn(0f, 1f) * lv).toInt().coerceIn(0, lv - 1)
+        // Tingkat = band label kegelapan itu sendiri. Kuantisasi lv lama
+        // menggabungkan 0.18 dan 0.32 ke step yang sama sehingga band
+        // sangat-terang tidak pernah digambar.
+        fun levelOf(v: Float): Int = when {
+            v >= 0.75f -> 4; v >= 0.55f -> 3; v >= 0.40f -> 2; v >= 0.25f -> 1; else -> 0
+        }
         fun bucketOf(flow: Float): Int {
             val a = ((flow % 180f) + 180f) % 180f
             return (a / 22.5f).toInt().coerceIn(0, 7)
@@ -401,7 +406,7 @@ object TemplateTrace {
             return r * cells + c
         }
         val out = mutableListOf<RawStrokeCommand>()
-        for (step in lv - 1 downTo 0) {
+        for (step in 4 downTo 0) {
             val members = (0 until cells * cells).filter {
                 guide.cellValue[it] >= threshold && levelOf(guide.cellValue[it]) == step
             }
