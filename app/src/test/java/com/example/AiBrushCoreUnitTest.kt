@@ -12,6 +12,7 @@ import com.example.domain.RawStrokeCommand
 import com.example.domain.StrokeDecision
 import com.example.domain.ValidatedStroke
 import com.example.domain.VisionCheckResult
+import com.example.domain.autoConfirmedIfReasonable
 import com.example.domain.mergedWithScan
 import com.example.domain.overlayDrawBlockReason
 import com.example.execution.SafetyGuard
@@ -376,16 +377,16 @@ class AiBrushCoreUnitTest {
     }
 
     @Test
-    fun `scan canvas sama tidak menghapus konfirmasi, canvas beda wajib konfirmasi ulang`() {
-        val confirmed = CalibrationMap(
-            canvas = NormalizedRect(0.1f, 0.2f, 0.9f, 0.8f), confirmedByUser = true
-        )
-        val sameScan = CalibrationMap(canvas = NormalizedRect(0.11f, 0.21f, 0.9f, 0.79f))
-        assertTrue(confirmed.mergedWithScan(sameScan).isReadyForExecution)
-        val diffScan = CalibrationMap(canvas = NormalizedRect(0.1f, 0.2f, 0.6f, 0.8f))
-        assertFalse(confirmed.mergedWithScan(diffScan).confirmedByUser)
-        // Belum pernah konfirmasi: scan saja tidak pernah cukup.
-        assertFalse(CalibrationMap().mergedWithScan(sameScan).confirmedByUser)
+    fun `scan canvas masuk akal auto-konfirmasi, canvas kecil tetap belum`() {
+        // Scan dari pill cukup: tidak bolak-balik aplikasi untuk validasi.
+        val scan = CalibrationMap(canvas = NormalizedRect(0f, 0.10416666f, 1f, 1f))
+        assertTrue(CalibrationMap().mergedWithScan(scan).isReadyForExecution)
+        assertTrue(scan.autoConfirmedIfReasonable().confirmedByUser)
+        // Canvas serpihan deteksi: tetap belum terkonfirmasi.
+        val tiny = CalibrationMap(canvas = NormalizedRect(0.4f, 0.4f, 0.55f, 0.55f))
+        assertFalse(CalibrationMap().mergedWithScan(tiny).confirmedByUser)
+        assertFalse(tiny.autoConfirmedIfReasonable().isReadyForExecution)
+        assertFalse(CalibrationMap().autoConfirmedIfReasonable().confirmedByUser)
     }
 
     @Test

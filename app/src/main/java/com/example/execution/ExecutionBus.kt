@@ -4,6 +4,7 @@ import com.example.domain.CalibrationMap
 import com.example.domain.DrawBudgetMode
 import com.example.domain.ExecutionPlan
 import com.example.domain.ExecutionStatus
+import com.example.domain.autoConfirmedIfReasonable
 import com.example.domain.mergedWithScan
 import com.example.domain.overlayDrawBlockReason
 import com.example.domain.ValidatedStroke
@@ -68,7 +69,16 @@ object ExecutionBus {
     var onCalibrationConfirmed: ((CalibrationMap) -> Unit)? = null
 
     private val hostBridge = object : McpHostBridge {
-        override fun getCalibration(): CalibrationMap = _activeCalibration.value
+        override fun getCalibration(): CalibrationMap {
+            // draw_strokes MCP jangan ditolak hanya karena konfirmasi manual
+            // belum dilakukan bila canvas hasil scan sudah masuk akal.
+            val cal = _activeCalibration.value.autoConfirmedIfReasonable()
+            if (cal !== _activeCalibration.value) {
+                _activeCalibration.value = cal
+                onCalibrationConfirmed?.invoke(cal)
+            }
+            return cal
+        }
         override fun getExecutionStatus(): ExecutionStatus = _status.value
         override fun getActivePlan(): ExecutionPlan? = _activePlan.value
         override fun isAccessibilityConnected(): Boolean = _serviceConnected.value

@@ -116,18 +116,25 @@ fun NormalizedRect.approxEquals(other: NormalizedRect, tolerance: Float = 0.03f)
         kotlin.math.abs(right - other.right) <= tolerance &&
         kotlin.math.abs(bottom - other.bottom) <= tolerance
 
+/** Canvas hasil scan masuk akal: cukup besar untuk digambar, bukan serpihan deteksi. */
+val CalibrationMap.hasReasonableCanvas: Boolean
+    get() = canvas != null && canvas.width >= 0.25f && canvas.height >= 0.25f
+
 /**
- * Gabung hasil scan ke kalibrasi aktif. Scan TIDAK boleh menghapus konfirmasi
- * pengguna bila canvas yang terdeteksi sama dengan yang sudah dikonfirmasi;
- * canvas berbeda tetap wajib dikonfirmasi ulang (confirmedByUser = false).
+ * Auto-konfirmasi canvas hasil scan yang masuk akal, supaya pengguna tidak
+ * bolak-balik aplikasi/pill hanya untuk validasi. Zona terlarang tetap
+ * diperiksa SafetyGuard per stroke; canvas kecil/ragu tetap belum terkonfirmasi.
  */
-fun CalibrationMap.mergedWithScan(scanned: CalibrationMap): CalibrationMap {
-    val prevCanvas = canvas
-    val newCanvas = scanned.canvas
-    val keepConfirmed = confirmedByUser && prevCanvas != null && newCanvas != null &&
-        prevCanvas.approxEquals(newCanvas)
-    return if (keepConfirmed) scanned.copy(confirmedByUser = true) else scanned
-}
+fun CalibrationMap.autoConfirmedIfReasonable(): CalibrationMap =
+    if (!confirmedByUser && hasReasonableCanvas) copy(confirmedByUser = true) else this
+
+/**
+ * Gabung hasil scan ke kalibrasi aktif. Canvas terdeteksi yang masuk akal
+ * langsung terkonfirmasi otomatis (scan dari pill cukup, tanpa ke aplikasi);
+ * canvas kecil/ragu tetap belum terkonfirmasi.
+ */
+fun CalibrationMap.mergedWithScan(scanned: CalibrationMap): CalibrationMap =
+    scanned.autoConfirmedIfReasonable()
 
 /** Alasan spesifik tombol Gambar overlay tidak bisa jalan; null = boleh menggambar. */
 fun overlayDrawBlockReason(
