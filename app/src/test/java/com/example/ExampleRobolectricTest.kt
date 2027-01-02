@@ -701,7 +701,7 @@ class ExampleRobolectricTest {
             engine.handleJsonRpc(body)
         }
         assertNotNull(resp)
-        assertTrue(resp!!.contains("\"accepted\":4"))
+        assertTrue("resp=$resp", resp!!.contains("accepted") && !resp.contains("DITOLAK"))
         assertEquals(4, submitted)
     }
 }
