@@ -7,7 +7,7 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Representasi target beresolusi tinggi (default 256x256) untuk scribble art realistis:
+ * Representasi target beresolusi tinggi (default 512x512, agar panduan 100x100 tidak kehilangan detail sumber HD) untuk scribble art realistis:
  * - darkness[i] in 0..1 (0 = putih bersih kertas, 1 = hitam pekat tinta)
  * - edgeMag[i] in 0..1 (kekuatan tepi Sobel untuk contour mata/hidung/bibir/rambut)
  * - tangentX/Y[i] = vektor unit Edge Tangent Flow (ETF) yang sudah dihaluskan
@@ -91,7 +91,7 @@ class HighResField(
     }
 
     companion object {
-        const val DEFAULT_SIZE = 256
+        const val DEFAULT_SIZE = 512
 
         /**
          * Bangun HighResField dari piksel ARGB gambar apa pun (dengan padding letterbox putih

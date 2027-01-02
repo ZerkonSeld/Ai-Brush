@@ -11,10 +11,9 @@ import kotlin.math.sin
 /**
  * Trace arsiran bertingkat dari panduan template gambar acuan.
  *
- * Bukan jiplakan garis gambar asli: aplikasi membaca value map 50x50 +
- * flow arsir per sel dari [TemplateGuide], menggabungkan sel-sel bersebelahan
- * yang kegelapan dan arahnya mirip menjadi pita (band) persegi, lalu
- * mengarsir tiap pita dengan [HatchRegion] — gelap rapat, terang renggang,
+ * Bukan jiplakan garis gambar asli: aplikasi membaca value map 100x100 +
+ * flow arsir per sel dari [TemplateGuide], mengarsir global per tingkat kegelapan + ember arah flow —
+ * gelap rapat, terang renggang, semua tingkat terwakili,
  * area keepWhite (value < [MIN_VALUE]) kosong sama sekali. Arah garis
  * mengikuti flow rata-rata pita, jadi arsiran mengikuti bentuk rambut/
  * jenggot/jubah, bukan sudut tetap untuk seluruh gambar.
@@ -73,11 +72,6 @@ object TemplateTrace {
         else -> "sangat-terang"
     }
 
-    private data class Band(
-        val minX: Float, val minY: Float, val maxX: Float, val maxY: Float,
-        val meanValue: Float, val flowDeg: Float
-    )
-
     /**
      * Bangun perintah arsir bertingkat dari [guide].
      * [maxStrokes] dibatasi [MAX_STROKES]; bila hasil mentah melebihi batas,
@@ -109,77 +103,45 @@ object TemplateTrace {
         var keepWhite = 0
         var outside = 0
 
-        // Gabung sel horizontal bersebelahan yang value+flow-nya mirip.
-        val bands = mutableListOf<Band>()
-        for (r in 0 until cells) {
-            var c = 0
-            while (c < cells) {
-                val v = guide.cellValue[r * cells + c]
-                val cx = c * cellSize + cellSize / 2f
-                val cy = r * cellSize + cellSize / 2f
-                if (bounds != null && !bounds.contains(cx, cy)) {
-                    outside++
-                    c++
-                    continue
-                }
-                if (v < threshold) {
-                    keepWhite++
-                    c++
-                    continue
-                }
-                val flow = guide.cellFlowDeg[r * cells + c]
-                var end = c
-                var sum = v
-                var sx = cos(Math.toRadians((flow * 2f).toDouble())).toFloat() * v
-                var sy = sin(Math.toRadians((flow * 2f).toDouble())).toFloat() * v
-                while (end + 1 < cells) {
-                    val nv = guide.cellValue[r * cells + end + 1]
-                    val ncx = (end + 1) * cellSize + cellSize / 2f
-                    if (nv < threshold) break
-                    if (bounds != null && !bounds.contains(ncx, cy)) break
-                    if (abs(nv - v) > 0.18f) break
-                    val nflow = guide.cellFlowDeg[r * cells + end + 1]
-                    if (angleDiffDeg(nflow, flow) > 30f) break
-                    end++
-                    sum += nv
-                    sx += cos(Math.toRadians((nflow * 2f).toDouble())).toFloat() * nv
-                    sy += sin(Math.toRadians((nflow * 2f).toDouble())).toFloat() * nv
-                }
-                val count = end - c + 1
-                val meanFlow = if (sx == 0f && sy == 0f) 90f
-                else (Math.toDegrees(atan2(sy.toDouble(), sx.toDouble())) * 0.5).toFloat()
-                bands += Band(
-                    minX = c * cellSize, minY = r * cellSize,
-                    maxX = (end + 1) * cellSize, maxY = (r + 1) * cellSize,
-                    meanValue = sum / count,
-                    flowDeg = meanFlow
-                )
-                c = end + 1
-            }
+        // Hitung sel keepWhite / di luar region (laporan jujur).
+        for (r in 0 until cells) for (c in 0 until cells) {
+            val cx = c * cellSize + cellSize / 2f
+            val cy = r * cellSize + cellSize / 2f
+            if (bounds != null && !bounds.contains(cx, cy)) outside++
+            else if (guide.cellValue[r * cells + c] < threshold) keepWhite++
         }
+        // Label band yang ada di sumber: laporan wajib lengkap, termasuk
+        // bila suatu tingkat akhirnya 0 stroke (tidak hilang diam-diam).
+        val sourceLabels = guide.cellValue.filter { it >= threshold }
+            .map { bandLabel(it) }.toSet()
 
         var scale = 1f
-        var commands = buildCommands(bands, scale, widthGrid, levels)
+        var commands = buildCommands(guide, threshold, bounds, scale, widthGrid, levels)
         while (commands.size > cap && scale < 4f) {
             scale *= 1.3f
-            commands = buildCommands(bands, scale, widthGrid, levels)
+            commands = buildCommands(guide, threshold, bounds, scale, widthGrid, levels)
         }
         val truncated = commands.size > cap
         if (truncated) {
-            // Kelebihan terakhir: pertahankan yang paling gelap (bentuk utama),
-            // dan laporkan lewat spacingScaled agar tidak diam-diam.
-            commands = commands.sortedByDescending { it.targetValue ?: 0f }.take(cap)
+            // Potong PROPORSIONAL per tingkat, bukan hanya pertahankan tergelap:
+            // cara lama membuang seluruh tingkat terang (wajah tidak lengkap).
+            commands = thinProportionally(commands, cap)
         }
 
         if (includeContour) {
-            // Kontur/siluet dulu: bentuk terbaca walau waktu habis di tengah arsir.
-            val contour = contourCommands(guide, bounds, widthGrid)
-            commands = contour + commands
-            if (commands.size > cap) {
-                commands = contour + commands.drop(contour.size)
-                    .sortedByDescending { it.targetValue ?: 0f }
-                    .take((cap - contour.size).coerceAtLeast(0))
+            // Kontur dulu, digabung jadi garis panjang dan dibatasi sepertiga
+            // cap agar tidak memakan jatah arsiran semua tingkat.
+            var contour = mergeCollinear(contourCommands(guide, bounds, widthGrid))
+            val contourCap = maxOf(1, cap / 3)
+            if (contour.size > contourCap) {
+                val longest = contour.sortedByDescending { cmd ->
+                    val a = cmd.points.first(); val b = cmd.points.last()
+                    kotlin.math.hypot(b.x - a.x, b.y - a.y)
+                }.take(contourCap).toSet()
+                contour = contour.filter { it in longest }
             }
+            val room = (cap - contour.size).coerceAtLeast(0)
+            commands = contour + if (commands.size > room) thinProportionally(commands, room) else commands
         } else if (silhouetteFirst) {
             commands = commands.sortedByDescending { it.targetValue ?: 0f }
         }
@@ -195,18 +157,29 @@ object TemplateTrace {
             }
         }
 
-        val stats = commands.groupBy { bandLabel(it.targetValue ?: 0f) }
-            .map { (label, list) ->
+        // Statistik hanya arsiran (kontur targetValue 0.9 dulu mencemari band
+        // gelap-pekat); semua label sumber dilaporkan walau 0 stroke.
+        val shading = commands.filter { it.phase != "CONTOUR" }
+        val byLabel = shading.groupBy { bandLabel(it.targetValue ?: 0f) }
+        val stats = (sourceLabels + byLabel.keys).map { label ->
+            val list = byLabel[label].orEmpty()
+            if (list.isEmpty()) {
+                BandStat(label, 0f, 0f, spacingForValue(
+                    when (label) {
+                        "gelap-pekat" -> 0.85f; "gelap" -> 0.65f; "sedang" -> 0.47f
+                        "terang" -> 0.32f; else -> 0.18f
+                    }) * scale, 0)
+            } else {
                 val values = list.map { it.targetValue ?: 0f }
                 BandStat(
                     label = label,
                     minValue = values.min(),
                     maxValue = values.max(),
-                    spacing = spacingForValue(values.average().toFloat()) * scale,
+                    spacing = spacingForLevel(values.average().toFloat(), levels) * scale,
                     strokeCount = list.size
                 )
             }
-            .sortedByDescending { it.maxValue }
+        }.sortedByDescending { it.maxValue }
 
         return Result(
             commands = commands,
@@ -376,33 +349,175 @@ object TemplateTrace {
         return commands.take(maxCount)
     }
 
-    private fun buildCommands(bands: List<Band>, scale: Float, widthGrid: Float, levels: Int = 5): List<RawStrokeCommand> {
+    /**
+     * Arsiran GLOBAL per tingkat kegelapan + ember arah flow.
+     *
+     * Cara lama mengarsir pita per baris setinggi 1 sel: spacing tingkat
+     * terang (2.1, sesudah skala cap bisa 3.5) lebih besar dari tinggi pita,
+     * garis pertama jatuh di luar pita, sehingga tingkat terang menghasilkan
+     * NOL garis dan hanya band gelap-pekat yang digambar (wajah tidak semua).
+     * Sekarang keluarga garis sejajar per tingkat membentang ke seluruh grid
+     * dengan spacing tingkat itu, dipotong ke sel yang kegelapan dan arah
+     * flow-nya cocok: semua tingkat di sumber terwakili, spacing bermakna
+     * global (gelap rapat, terang renggang), garis panjang mengikuti bentuk.
+     */
+    private fun buildCommands(
+        guide: TemplateGuide,
+        threshold: Float,
+        bounds: GridRegionBounds?,
+        scale: Float,
+        widthGrid: Float,
+        levels: Int
+    ): List<RawStrokeCommand> {
+        val lv = levels.coerceIn(4, 6)
+        val cells = TemplateGuide.CELLS
+        val cellSize = 50f / cells
+        fun levelOf(v: Float): Int = (v.coerceIn(0f, 1f) * lv).toInt().coerceIn(0, lv - 1)
+        fun bucketOf(flow: Float): Int {
+            val a = ((flow % 180f) + 180f) % 180f
+            return (a / 22.5f).toInt().coerceIn(0, 7)
+        }
+        fun cellAt(x: Float, y: Float): Int {
+            if (x < 0f || x >= 50f || y < 0f || y >= 50f) return -1
+            val c = (x / cellSize).toInt().coerceIn(0, cells - 1)
+            val r = (y / cellSize).toInt().coerceIn(0, cells - 1)
+            return r * cells + c
+        }
         val out = mutableListOf<RawStrokeCommand>()
-        for (band in bands) {
-            val spacing = spacingForLevel(band.meanValue, levels) * scale
-            val polygon = listOf(
-                GridPoint(band.minX, band.minY),
-                GridPoint(band.maxX, band.minY),
-                GridPoint(band.maxX, band.maxY),
-                GridPoint(band.minX, band.maxY)
-            )
-            val hatch = HatchRegion.generate(polygon, band.flowDeg, spacing)
-            val label = bandLabel(band.meanValue)
-            for (segment in hatch.segments) {
-                out += RawStrokeCommand(
-                    points = segment,
-                    phase = "SHADING",
-                    region = "trace-$label",
-                    targetValue = band.meanValue.coerceIn(0f, 1f),
-                    directionDeg = hatch.angleDegUsed,
-                    reason = "trace template value ${"%.2f".format(band.meanValue)} flow ${hatch.angleDegUsed.toInt()} spacing ${"%.2f".format(spacing)}",
-                    internalOnly = false,
-                    widthGrid = widthGrid.coerceIn(0.1f, 2f),
-                    pressure = 0.8f
-                )
+        for (step in lv - 1 downTo 0) {
+            val members = (0 until cells * cells).filter {
+                guide.cellValue[it] >= threshold && levelOf(guide.cellValue[it]) == step
+            }
+            if (members.isEmpty()) continue
+            val repValue = members.map { guide.cellValue[it] }.average().toFloat()
+            val spacing = (spacingForLevel(repValue, lv) * scale).coerceIn(0.35f, 5f)
+            val label = bandLabel(repValue)
+            var produced = 0
+            for (bucket in 0..7) {
+                val bucketMembers = members.filter { bucketOf(guide.cellFlowDeg[it]) == bucket }
+                if (bucketMembers.isEmpty()) continue
+                var sx = 0f; var sy = 0f
+                for (i in bucketMembers) {
+                    val f = guide.cellFlowDeg[i]
+                    sx += cos(Math.toRadians((f * 2f).toDouble())).toFloat()
+                    sy += sin(Math.toRadians((f * 2f).toDouble())).toFloat()
+                }
+                val angle = if (sx == 0f && sy == 0f) bucket * 22.5f + 11.25f
+                    else ((Math.toDegrees(atan2(sy.toDouble(), sx.toDouble())) * 0.5).toFloat() % 180f + 180f) % 180f
+                val rad = Math.toRadians(angle.toDouble())
+                val ux = cos(rad).toFloat(); val uy = sin(rad).toFloat()
+                val nx = -uy; val ny = ux
+                val corners = listOf(0f to 0f, 50f to 0f, 0f to 50f, 50f to 50f)
+                val offs = corners.map { it.first * nx + it.second * ny }
+                val ts = corners.map { it.first * ux + it.second * uy }
+                var cOff = kotlin.math.ceil(offs.min() / spacing) * spacing + spacing * 0.5f
+                val sample = 0.25f
+                while (cOff < offs.max()) {
+                    var runStart: Float? = null
+                    fun flush(endT: Float) {
+                        val st = runStart ?: return
+                        if (endT - st >= 0.85f) {
+                            fun pt(tt: Float) = GridPoint(
+                                (nx * cOff + ux * tt).coerceIn(0f, 50f),
+                                (ny * cOff + uy * tt).coerceIn(0f, 50f)
+                            )
+                            out += RawStrokeCommand(
+                                points = listOf(pt(st), pt(endT)),
+                                phase = "SHADING",
+                                region = "trace-$label",
+                                targetValue = repValue.coerceIn(0f, 1f),
+                                directionDeg = angle,
+                                reason = "trace template tingkat $label value ${"%.2f".format(repValue)} flow ${angle.toInt()} spacing ${"%.2f".format(spacing)}",
+                                internalOnly = false,
+                                widthGrid = widthGrid.coerceIn(0.1f, 2f),
+                                pressure = 0.8f
+                            )
+                            produced++
+                        }
+                        runStart = null
+                    }
+                    var t = ts.min()
+                    while (t <= ts.max()) {
+                        val x = nx * cOff + ux * t
+                        val y = ny * cOff + uy * t
+                        val idx = cellAt(x, y)
+                        val inside = idx >= 0 &&
+                            guide.cellValue[idx] >= threshold &&
+                            levelOf(guide.cellValue[idx]) == step &&
+                            bucketOf(guide.cellFlowDeg[idx]) == bucket &&
+                            (bounds == null || bounds.contains(x, y))
+                        if (inside && runStart == null) runStart = t
+                        if (!inside && runStart != null) flush(t - sample)
+                        t += sample
+                    }
+                    flush(ts.max())
+                    cOff += spacing
+                }
+            }
+            if (produced == 0) {
+                // Tingkat ada di sumber tapi semua run terlalu pendek: garis
+                // tengah per run baris agar tingkat ini tetap digambar.
+                for (r in 0 until cells) {
+                    var c = 0
+                    while (c < cells) {
+                        val idx = r * cells + c
+                        val cx = c * cellSize + cellSize / 2f
+                        val cy = r * cellSize + cellSize / 2f
+                        if (guide.cellValue[idx] < threshold || levelOf(guide.cellValue[idx]) != step ||
+                            (bounds != null && !bounds.contains(cx, cy))) { c++; continue }
+                        var end = c
+                        while (end + 1 < cells) {
+                            val ni = r * cells + end + 1
+                            if (guide.cellValue[ni] < threshold || levelOf(guide.cellValue[ni]) != step) break
+                            end++
+                        }
+                        val x0 = c * cellSize; val x1 = (end + 1) * cellSize
+                        val midX = (x0 + x1) / 2f
+                        val half = maxOf((x1 - x0) / 2f, 0.45f)
+                        out += RawStrokeCommand(
+                            points = listOf(
+                                GridPoint((midX - half).coerceIn(0f, 50f), cy),
+                                GridPoint((midX + half).coerceIn(0f, 50f), cy)
+                            ),
+                            phase = "SHADING", region = "trace-$label",
+                            targetValue = repValue.coerceIn(0f, 1f),
+                            directionDeg = 0f,
+                            reason = "trace template tingkat $label (fallback run pendek)",
+                            internalOnly = false,
+                            widthGrid = widthGrid.coerceIn(0.1f, 2f), pressure = 0.8f
+                        )
+                        c = end + 1
+                    }
+                }
             }
         }
         return out
+    }
+
+    /**
+     * Kurangi stroke ke [cap] proporsional per label tingkat: tiap tingkat
+     * mempertahankan jatahnya (minimal 1), yang dibuang garis terpendeknya.
+     */
+    fun thinProportionally(commands: List<RawStrokeCommand>, cap: Int): List<RawStrokeCommand> {
+        if (commands.size <= cap) return commands
+        if (cap <= 0) return emptyList()
+        val groups = commands.groupBy { bandLabel(it.targetValue ?: 0f) }
+        val keep = mutableSetOf<RawStrokeCommand>()
+        var remaining = cap
+        val sortedGroups = groups.entries.sortedByDescending { it.value.size }
+        for ((index, entry) in sortedGroups.withIndex()) {
+            val list = entry.value.sortedByDescending { cmd ->
+                val a = cmd.points.first(); val b = cmd.points.last()
+                kotlin.math.hypot(b.x - a.x, b.y - a.y)
+            }
+            val groupsLeft = sortedGroups.size - index
+            val quota = if (index == sortedGroups.lastIndex) remaining
+                else maxOf(1, (cap.toFloat() * list.size / commands.size).toInt())
+                    .coerceAtMost(remaining - (groupsLeft - 1))
+            keep += list.take(quota.coerceAtLeast(0))
+            remaining -= quota.coerceAtLeast(0)
+        }
+        return commands.filter { it in keep }
     }
 
     /** Selisih sudut arsir (mod 180: garis 10° dan 190° arahnya sama). */

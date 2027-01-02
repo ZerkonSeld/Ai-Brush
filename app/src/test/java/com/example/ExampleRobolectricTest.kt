@@ -1152,15 +1152,16 @@ class ExampleRobolectricTest {
 
         // Value map: kiri gelap (digit tinggi), kanan terang (digit rendah).
         val valueRows = guide.valueMapAscii()
-        assertEquals(50, valueRows.size)
-        assertTrue(valueRows.all { it.length == 50 })
-        val midRow = valueRows[25]
-        assertTrue("kiri harus gelap: $midRow", midRow[4] >= '7')
-        assertTrue("kanan harus terang: $midRow", midRow[45] <= '1')
+        assertEquals(100, valueRows.size)
+        assertTrue(valueRows.all { it.length == 100 })
+        val midRow = valueRows[50]
+        assertTrue("kiri harus gelap: $midRow", midRow[8] >= '7')
+        assertTrue("kanan harus terang: $midRow", midRow[90] <= '1')
+        assertEquals(50, guide.valueMapAsciiCoarse50().size)
         assertEquals(25, guide.valueMapAsciiCoarse25().size)
         // Flow map: kanan terang = '.' jangan diarsir.
         val flowRows = guide.flowMapAscii()
-        assertEquals('.', flowRows[25][45])
+        assertEquals('.', flowRows[50][90])
         // Regions: ada dark di kiri dan keepWhite di kanan.
         val regs = guide.regions()
         assertTrue(regs.any { it.optString("kind") == "dark" && it.getJSONObject("gridBox").getInt("minX") == 0 })
@@ -1974,7 +1975,7 @@ class ExampleRobolectricTest {
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
         )!!
         assertTrue(init.contains("listChanged"))
-        assertTrue(init.contains("1.8.3"))
+        assertTrue(init.contains("1.8.4"))
         val list = engine.handleJsonRpc(
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
         )!!
@@ -2003,10 +2004,10 @@ class ExampleRobolectricTest {
         val img = decoded.getOrThrow()
         assertEquals(200, img.width); assertEquals(200, img.height)
         assertTrue("format=${img.format}", img.format.startsWith("image/"))
-        val mid = img.guide.valueMapAscii()[25]
-        assertTrue("kiri gelap: $mid", mid[4] >= '7')
-        assertTrue("kanan terang: $mid", mid[45] <= '1')
-        assertEquals('.', img.guide.flowMapAscii()[25][45])
+        val mid = img.guide.valueMapAscii()[50]
+        assertTrue("kiri gelap: $mid", mid[8] >= '7')
+        assertTrue("kanan terang: $mid", mid[90] <= '1')
+        assertEquals('.', img.guide.flowMapAscii()[50][90])
 
         // NEGATIVE: bukan gambar, URL skema salah, host lokal/private.
         assertTrue(com.example.composition.TemplateFromUrl.decodeToGuide(
@@ -2141,7 +2142,58 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `panduan 50x50 detail halus migrasi lama dan indikator status chat pill`() = runTest {
+    fun `trace gradien semua tingkat digambar dan sumber HD detail di atas 50`() = runTest {
+        // Gradien 5 tingkat kegelapan berdampingan: SEMUA band harus digambar,
+        // bukan hanya gelap-pekat (bug wajah tidak semua di HP Kazaya).
+        val cells = com.example.composition.TemplateGuide.CELLS
+        val values = FloatArray(cells * cells)
+        val flows = FloatArray(cells * cells) { 90f }
+        val levels5 = listOf(0.95f, 0.65f, 0.47f, 0.32f, 0.18f)
+        for (r in 0 until cells) for (c in 0 until cells) {
+            values[r * cells + c] = levels5[(c * 5 / cells).coerceIn(0, 4)]
+        }
+        val guide = com.example.composition.TemplateGuide(
+            "Gradien", 1L, FloatArray(2500), values, flows, 1f
+        )
+        val trace = com.example.composition.TemplateTrace.generate(
+            guide, maxStrokes = 600, levels = 6, includeContour = true, canvasAspect = 0.53f
+        )
+        val labels = trace.bands.map { it.label }.toSet()
+        for (label in listOf("gelap-pekat", "gelap", "sedang", "terang", "sangat-terang")) {
+            assertTrue("band $label hilang dari laporan: ${trace.bands}", label in labels)
+            val band = trace.bands.first { it.label == label }
+            assertTrue("band $label tidak digambar: $band", band.strokeCount > 0)
+        }
+        // Spacing masuk akal: gelap lebih rapat dari terang.
+        val darkSpacing = trace.bands.first { it.label == "gelap-pekat" }.spacing
+        val lightSpacing = trace.bands.first { it.label == "sangat-terang" }.spacing
+        assertTrue("spacing gelap $darkSpacing harus < terang $lightSpacing",
+            darkSpacing < lightSpacing)
+        // Cap kecil pun tidak boleh membuang tingkat terang seluruhnya.
+        val capped = com.example.composition.TemplateTrace.generate(
+            guide, maxStrokes = 60, levels = 6, includeContour = false
+        )
+        assertTrue("cap kecil membuang band: ${capped.bands}",
+            capped.bands.all { it.strokeCount > 0 })
+
+        // Sumber HD 1600px: garis detail tipis 8px harus tertangkap sel
+        // 100x100 (di 50x50 garis ini tercampur hilang).
+        val n = 1600
+        val argb = IntArray(n * n) { 0xFFFFFFFF.toInt() }
+        for (y in 0 until n) for (x in 796..803) argb[y * n + x] = 0xFF000000.toInt()
+        val hd = com.example.composition.TemplateGuide.fromField(
+            com.example.composition.HighResField.fromArgb(argb, n, n), "HD", 1f
+        )
+        assertEquals(100, hd.valueMapAscii().size)
+        val midRow = hd.valueMapAscii()[50]
+        assertTrue("garis detail HD harus gelap di tengah: $midRow", midRow[50] >= '5')
+        assertTrue("pinggir tetap terang: $midRow", midRow[5] <= '1')
+        assertEquals(50, hd.valueMapAsciiCoarse50().size)
+        assertEquals(25, hd.valueMapAsciiCoarse25().size)
+    }
+
+    @Test
+    fun `panduan 100x100 detail halus migrasi lama dan indikator status chat pill`() = runTest {
         // Detail kecil 1 sel grid harus tertangkap panduan 50x50 (25x25 membuangnya).
         val n = 250
         val argb = IntArray(n * n) { 0xFFFFFFFF.toInt() }
@@ -2149,14 +2201,15 @@ class ExampleRobolectricTest {
         val guide = com.example.composition.TemplateGuide.fromField(
             com.example.composition.HighResField.fromArgb(argb, n, n), "Detail", 1f
         )
-        assertEquals(50, com.example.composition.TemplateGuide.CELLS)
-        assertTrue("detail tengah harus gelap", guide.cellValue[25 * 50 + 25] > 0.4f)
+        assertEquals(100, com.example.composition.TemplateGuide.CELLS)
+        assertTrue("detail tengah harus gelap", guide.cellValue[50 * 100 + 50] > 0.4f)
         val json = guide.toAgentJson()
-        assertEquals(50, json.getJSONArray("valueMapAscii").length())
-        assertEquals(50, json.getJSONArray("valueMapAscii").getString(0).length)
+        assertEquals(100, json.getJSONArray("valueMapAscii").length())
+        assertEquals(100, json.getJSONArray("valueMapAscii").getString(0).length)
+        assertEquals(50, json.getJSONArray("valueMapAsciiCoarse50").length())
         assertEquals(25, json.getJSONArray("valueMapAsciiCoarse25").length())
-        assertEquals(1, json.getInt("cellGridSize"))
-        // Migrasi persist lama 25x25 -> 50x50 tidak hilang.
+        assertEquals(0.5, json.getDouble("cellGridSize"), 0.001)
+        // Migrasi persist lama 25x25 -> 100x100 tidak hilang.
         val oldJson = org.json.JSONObject()
             .put("name", "Lama").put("createdAtMs", 1L)
             .put("target50", org.json.JSONArray(List(2500) { 0.0 }))
@@ -2165,8 +2218,8 @@ class ExampleRobolectricTest {
             .toString()
         val migrated = com.example.composition.TemplateGuide.fromPersistJson(oldJson)
         assertNotNull(migrated)
-        assertEquals(2500, migrated!!.cellValue.size)
-        assertTrue(migrated.cellValue[25 * 50 + 25] > 0.8f)
+        assertEquals(10000, migrated!!.cellValue.size)
+        assertTrue(migrated.cellValue[50 * 100 + 50] > 0.8f)
         // Trace memakai resolusi halus: kontur detail kecil tetap dihasilkan.
         val trace = com.example.composition.TemplateTrace.generate(
             guide, maxStrokes = 300, includeContour = true, canvasAspect = 0.53f

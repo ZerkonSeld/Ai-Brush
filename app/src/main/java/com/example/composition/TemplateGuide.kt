@@ -16,9 +16,10 @@ import kotlin.math.sin
  * sel, lalu agent sendiri yang memutuskan stroke-nya mengikuti peta itu.
  *
  * Format yang mudah dibaca agent (grid gambar 0..50, sama dengan draw_strokes):
- * - valueMapAscii: 50 baris x 50 kolom, digit 0..9 = target kegelapan sel
+ * - valueMapAscii: 100 baris x 100 kolom, digit 0..9 = target kegelapan sel
  *   (0 = biarkan putih, 9 = hitam pekat). Sel (kolom c, baris r) menutupi
- *   grid x c..c+1, y r..r+1; titik tengahnya (c+0.5, r+0.5).
+ *   grid x c*0.5..c*0.5+0.5, y r*0.5..r*0.5+0.5. Ringkasan kasar
+ *   valueMapAsciiCoarse50/25 disertakan agar agent tetap mudah membaca.
  * - flowMapAscii: karakter arah arsir per sel: '-' mendatar, '|' tegak,
  *   '/' naik, '\\' turun, '.' area terang (jangan diarsir).
  * - regions: kotak makro 10x10 grid terklasifikasi dark / mid / keepWhite
@@ -29,9 +30,9 @@ data class TemplateGuide(
     val createdAtMs: Long,
     /** Kegelapan target 50x50 (0 putih .. 1 hitam), sumber error simulate/draw. */
     val target50: FloatArray,
-    /** Kegelapan per sel panduan 50x50 (1 sel = 1 kotak grid). */
+    /** Kegelapan per sel panduan 100x100 (1 sel = 0.5 kotak grid). */
     val cellValue: FloatArray,
-    /** Arah arsir per sel panduan 50x50 dalam derajat (tangen kontur). */
+    /** Arah arsir per sel panduan 100x100 dalam derajat (tangen kontur). */
     val cellFlowDeg: FloatArray,
     /** Rasio lebar/tinggi gambar sumber asli (1 = persegi / tidak diketahui). */
     val sourceAspect: Float = 1f
@@ -47,18 +48,24 @@ data class TemplateGuide(
         }
     }
 
-    /** Versi kasar 25x25 (rata-rata blok 2x2) untuk agent yang ingin ringkas. */
-    fun valueMapAsciiCoarse25(): List<String> = (0 until 25).map { r ->
-        buildString(25) {
-            for (c in 0 until 25) {
-                var sum = 0f
-                for (dr in 0..1) for (dc in 0..1) {
-                    sum += cellValue[(r * 2 + dr) * CELLS + (c * 2 + dc)]
+    /** Ringkasan kasar [target]x[target] (rata-rata blok) untuk agent. */
+    fun valueMapAsciiCoarse(target: Int): List<String> {
+        val block = CELLS / target
+        return (0 until target).map { r ->
+            buildString(target) {
+                for (c in 0 until target) {
+                    var sum = 0f
+                    for (dr in 0 until block) for (dc in 0 until block) {
+                        sum += cellValue[(r * block + dr) * CELLS + (c * block + dc)]
+                    }
+                    append('0' + ((sum / (block * block)).coerceIn(0f, 1f) * 9f).roundToInt().coerceIn(0, 9))
                 }
-                append('0' + ((sum / 4f).coerceIn(0f, 1f) * 9f).roundToInt().coerceIn(0, 9))
             }
         }
     }
+
+    fun valueMapAsciiCoarse25(): List<String> = valueMapAsciiCoarse(25)
+    fun valueMapAsciiCoarse50(): List<String> = valueMapAsciiCoarse(50)
 
     fun flowMapAscii(): List<String> = (0 until CELLS).map { r ->
         buildString(CELLS) {
@@ -119,11 +126,12 @@ data class TemplateGuide(
             .put("sourceAspect", sourceAspect.toDouble())
             .put("grid", "0..50, sama dengan draw_strokes; x ke kanan, y ke bawah")
             .put("cells", CELLS)
-            .put("cellGridSize", 1)
+            .put("cellGridSize", 0.5)
             .put("valueMapAsciiCoarse25", JSONArray(valueMapAsciiCoarse25()))
-            .put("resolutionNote", "Panduan 50x50 (dulu 25x25 burik). Batas jujur: detail tidak bisa melebihi gambar sumber; link 236px tetap 236px, tapi sekarang tidak dibuang ke 25x25.")
+            .put("valueMapAsciiCoarse50", JSONArray(valueMapAsciiCoarse50()))
+            .put("resolutionNote", "Panduan 100x100 (dulu 50x50, sebelumnya 25x25 burik). Baca valueMapAsciiCoarse50/25 untuk gambaran cepat, valueMapAscii 100x100 untuk detail. Batas jujur: detail tidak bisa melebihi gambar sumber; sumber HD 1600px menghasilkan detail jauh di atas 50x50, link 236px tetap terbatas 236px.")
             .put("valueMapAscii", JSONArray(valueMapAscii()))
-            .put("valueLegend", "digit 0..9 per sel 50x50: 0=biarkan putih, 9=hitam pekat. Sel kolom c baris r menutupi grid x c..c+1, y r..r+1, tengah (c+0.5, r+0.5). valueMapAsciiCoarse25 = ringkasan 25x25 bila perlu cepat.")
+            .put("valueLegend", "digit 0..9 per sel 100x100: 0=biarkan putih, 9=hitam pekat. Sel kolom c baris r menutupi grid x c*0.5..c*0.5+0.5, y r*0.5..r*0.5+0.5, tengah (c*0.5+0.25, r*0.5+0.25). valueMapAsciiCoarse50/25 = ringkasan kasar bila perlu cepat.")
             .put("flowMapAscii", JSONArray(flowMapAscii()))
             .put("flowLegend", "arah arsir per sel: '-' mendatar, '|' tegak, '/' naik, '\\' turun, '.' area terang jangan diarsir.")
             .put("regions", JSONArray(regs))
@@ -193,7 +201,7 @@ data class TemplateGuide(
     }
 
     companion object {
-        const val CELLS = 50
+        const val CELLS = 100
         const val KEEP_WHITE_BELOW = 0.08f
 
         fun flowChar(deg: Float): Char {
@@ -212,15 +220,20 @@ data class TemplateGuide(
             val target50 = field.toDarknessGrid50().values.copyOf()
             val cellValue = FloatArray(CELLS * CELLS)
             val cellFlow = FloatArray(CELLS * CELLS)
-            val per = field.size / CELLS
             for (r in 0 until CELLS) {
                 for (c in 0 until CELLS) {
+                    // Rentang piksel proporsional: field 512 -> sel 100 tidak
+                    // boleh memotong gambar (pembagian bulat lama membuang tepi).
+                    val y0 = r * field.size / CELLS
+                    val y1 = ((r + 1) * field.size / CELLS).coerceAtLeast(y0 + 1).coerceAtMost(field.size)
+                    val x0 = c * field.size / CELLS
+                    val x1 = ((c + 1) * field.size / CELLS).coerceAtLeast(x0 + 1).coerceAtMost(field.size)
                     var sum = 0f
                     var sx = 0f
                     var sy = 0f
                     var cnt = 0
-                    for (py in r * per until (r + 1) * per) {
-                        for (px in c * per until (c + 1) * per) {
+                    for (py in y0 until y1) {
+                        for (px in x0 until x1) {
                             val idx = py * field.size + px
                             val d = field.darkness[idx]
                             sum += d
@@ -246,12 +259,15 @@ data class TemplateGuide(
             fun floats(key: String, n: Int): FloatArray {
                 val arr = o.getJSONArray(key)
                 if (arr.length() == n) return FloatArray(n) { arr.getDouble(it).toFloat() }
-                // Migrasi panduan lama 25x25 -> 50x50 (upsample blok 2x2),
-                // template tersimpan pengguna tidak hilang saat update.
-                require(arr.length() == 25 * 25 && n == CELLS * CELLS)
+                // Migrasi panduan lama 25x25 / 50x50 -> resolusi sekarang
+                // (upsample blok), template tersimpan tidak hilang saat update.
+                val src = kotlin.math.sqrt(arr.length().toDouble()).toInt()
+                val dst = kotlin.math.sqrt(n.toDouble()).toInt()
+                require(src * src == arr.length() && dst * dst == n && dst % src == 0)
+                val ratio = dst / src
                 return FloatArray(n) { i ->
-                    val r = i / CELLS; val c = i % CELLS
-                    arr.getDouble((r / 2) * 25 + (c / 2)).toFloat()
+                    val r = i / dst; val c = i % dst
+                    arr.getDouble((r / ratio) * src + (c / ratio)).toFloat()
                 }
             }
             TemplateGuide(
