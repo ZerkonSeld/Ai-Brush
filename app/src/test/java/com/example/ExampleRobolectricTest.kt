@@ -1687,4 +1687,99 @@ class ExampleRobolectricTest {
         assertTrue("undo=$undo", undo.contains("\\\"undone\\\":5"))
         assertEquals(5, taps.count { it == "undo" })
     }
+
+    @Test
+    fun `fase4 trace kontur tingkat deadline koleksi tema speed draw`() = runTest {
+        val w = 200; val h = 200
+        val argb = IntArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            if (x in 50..150 && y in 50..150) 0xFF202020.toInt() else 0xFFFFFFFF.toInt()
+        }
+        val guide = com.example.composition.TemplateGuide.fromField(
+            com.example.composition.HighResField.fromArgb(argb, w, h), "Monster"
+        )
+        // Kontur + tingkat 4..6 + estimasi + trim deadline.
+        val trace = com.example.composition.TemplateTrace.generate(
+            guide, maxStrokes = 900, levels = 6, includeContour = true, silhouetteFirst = true
+        )
+        assertTrue(trace.commands.isNotEmpty())
+        assertTrue("kontur digambar pertama",
+            trace.commands.first().region == "trace-kontur")
+        assertTrue(com.example.composition.TemplateTrace.spacingForLevel(0.95f, 6) <
+            com.example.composition.TemplateTrace.spacingForLevel(0.2f, 6))
+        val trimmed = com.example.composition.TemplateTrace.trimToDeadline(trace.commands, 10f)
+        assertTrue("trim deadline 10s: ${trimmed.size} vs ${trace.commands.size}",
+            trimmed.size <= 32 && trimmed.isNotEmpty())
+        assertTrue(com.example.composition.TemplateTrace.estimateSeconds(trimmed) <= 11f)
+
+        // Pencocokan tema + timer murni.
+        assertEquals(170, com.example.composition.ThemeMatch.parseTimerSeconds(listOf("Monster", "02:50")))
+        val match = com.example.composition.ThemeMatch.bestMatch(
+            "monster", listOf("Kucing", "Monster", "Rumah")
+        )!!
+        assertEquals("Monster", match.theme)
+        assertTrue(match.exact)
+        val near = com.example.composition.ThemeMatch.bestMatch(
+            "Monsterr", listOf("Kucing", "Monster")
+        )!!
+        assertEquals("Monster", near.theme)
+        assertTrue(!near.exact)
+        assertEquals("Monster", com.example.composition.ThemeMatch.findThemeInTexts(
+            listOf("Tema: Monster", "02:50"), listOf("Monster", "Kucing")
+        ))
+
+        var submitted: List<ValidatedStroke> = emptyList()
+        val collection = mutableMapOf<String, com.example.composition.TemplateGuide>()
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = CalibrationMap(
+                canvas = NormalizedRect(0f, 0f, 1f, 1f), confirmedByUser = true
+            )
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String) =
+                Result.success("ok")
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String): Result<String> {
+                submitted = strokes
+                return Result.success("ok")
+            }
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+            override fun getTemplateGuide() = guide
+            override fun saveTemplateToCollection(theme: String): Result<String> {
+                collection[theme] = guide.copy(name = theme)
+                return Result.success("ok")
+            }
+            override fun listTemplateCollection() = collection.keys.toList()
+            override fun loadTemplateFromCollection(theme: String) = collection[theme]
+            override fun readScreenTexts() = listOf("Monster", "00:40")
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        fun call(name: String, args: String) =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}"
+
+        // Koleksi kosong: jujur menolak, tidak mengarang.
+        val empty = engine.handleJsonRpc(call("draw_theme", "{\"theme\":\"Monster\"}"))!!
+        assertTrue("empty=$empty", empty.contains("collection_empty"))
+
+        val saved = engine.handleJsonRpc(call("save_template_to_collection", "{\"theme\":\"Monster\"}"))!!
+        assertTrue("saved=$saved", saved.contains("Monster"))
+
+        // Tema dibaca dari layar, timer 40s - reserve 5 = deadline 35 walau diminta 45.
+        val drawn = engine.handleJsonRpc(call("draw_theme",
+            "{\"deadline_s\":45,\"reserve_s\":5,\"dry_run\":true}"))!!
+        assertTrue("drawn=$drawn", drawn.contains("screen_text"))
+        assertTrue("drawn=$drawn", drawn.contains("matchedTemplate"))
+        assertTrue("drawn=$drawn", drawn.contains("35"))
+        assertTrue("drawn=$drawn", drawn.contains("Submit TIDAK"))
+        assertTrue("dry_run tidak submit", submitted.isEmpty())
+
+        // Tema mirip dipilih dari koleksi, bukan karangan koordinat.
+        val nearResp = engine.handleJsonRpc(call("draw_theme",
+            "{\"theme\":\"Monsterr\",\"deadline_s\":20,\"dry_run\":true}"))!!
+        assertTrue("nearResp=$nearResp", nearResp.contains("Monster"))
+        assertTrue("nearResp=$nearResp", nearResp.contains("matchSimilarity"))
+    }
 }

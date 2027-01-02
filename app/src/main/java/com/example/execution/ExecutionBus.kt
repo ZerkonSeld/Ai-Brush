@@ -283,6 +283,39 @@ object ExecutionBus {
             return com.example.data.LocalPreferences(ctx).loadCalibrationProfile(packageName, orientation)
         }
 
+        override fun saveTemplateToCollection(theme: String): Result<String> {
+            val ctx = appContext ?: return Result.failure(IllegalStateException("Context belum siap."))
+            val guide = _templateGuide.value
+                ?: return Result.failure(IllegalStateException("Belum ada template aktif. Tempel gambar acuan di Studio dulu."))
+            val slug = theme.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+            if (slug.isEmpty()) return Result.failure(IllegalStateException("Nama tema kosong."))
+            val dir = java.io.File(ctx.filesDir, "template_collection").apply { mkdirs() }
+            com.example.composition.TemplateGuide.save(
+                java.io.File(dir, "$slug.json"),
+                guide.copy(name = theme)
+            )
+            return Result.success("Template '$theme' disimpan ke koleksi Speed Draw.")
+        }
+
+        override fun listTemplateCollection(): List<String> {
+            val ctx = appContext ?: return emptyList()
+            val dir = java.io.File(ctx.filesDir, "template_collection")
+            return dir.listFiles { f -> f.name.endsWith(".json") }
+                ?.mapNotNull { f ->
+                    com.example.composition.TemplateGuide.load(f)?.name
+                }?.sorted() ?: emptyList()
+        }
+
+        override fun loadTemplateFromCollection(theme: String): com.example.composition.TemplateGuide? {
+            val ctx = appContext ?: return null
+            val slug = theme.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+            val file = java.io.File(ctx.filesDir, "template_collection/$slug.json")
+            return com.example.composition.TemplateGuide.load(file)
+        }
+
+        override fun readScreenTexts(): List<String> =
+            activeService?.readVisibleTexts() ?: emptyList()
+
         override suspend fun setTextAtPoint(
             point: com.example.domain.NormalizedPoint,
             text: String

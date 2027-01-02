@@ -182,6 +182,22 @@ class AiBrushAccessibilityService : AccessibilityService() {
         return ok
     }
 
+    /** Teks terlihat di jendela aktif (tema/timer Speed Draw). Baca saja, maks 80 node. */
+    fun readVisibleTexts(): List<String> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val out = mutableListOf<String>()
+        fun walk(node: android.view.accessibility.AccessibilityNodeInfo, depth: Int) {
+            if (out.size >= 80 || depth > 12) return
+            node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
+            node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { walk(it, depth + 1) }
+            }
+        }
+        walk(root, 0)
+        return out
+    }
+
     private fun findEditableNode(
         node: android.view.accessibility.AccessibilityNodeInfo
     ): android.view.accessibility.AccessibilityNodeInfo? {

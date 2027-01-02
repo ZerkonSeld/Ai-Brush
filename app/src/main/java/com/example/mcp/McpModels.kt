@@ -196,6 +196,13 @@ interface McpHostBridge {
     /** Ketuk titik lalu isi teks (input hex). Default jujur gagal bila host tidak mendukung. */
     suspend fun setTextAtPoint(point: com.example.domain.NormalizedPoint, text: String): Result<String> =
         Result.failure(IllegalStateException("Input teks tidak didukung host ini."))
+    /** Simpan template aktif ke koleksi tema Speed Draw (diproses sebelum main). */
+    fun saveTemplateToCollection(theme: String): Result<String> =
+        Result.failure(IllegalStateException("Koleksi template tidak didukung host ini."))
+    fun listTemplateCollection(): List<String> = emptyList()
+    fun loadTemplateFromCollection(theme: String): com.example.composition.TemplateGuide? = null
+    /** Teks yang terlihat di layar (tema + timer saja yang dipakai); baca saja. */
+    fun readScreenTexts(): List<String> = emptyList()
 }
 
 /** Definisi tool MCP resmi (JSON Schema) untuk host Vision AI eksternal. */
@@ -437,6 +444,10 @@ object McpToolDefinitions {
                         .put("max_strokes", JSONObject().put("type", "integer").put("description", "Batas stroke trace (default 600, maks 1200). Kelebihan membuat spacing diperlebar otomatis dan dilaporkan spacingScaled, bukan memotong diam-diam."))
                         .put("min_value", JSONObject().put("type", "number").put("description", "Sel value di bawah ini dikosongkan/keepWhite (default 0.12). Turunkan untuk arsir area sangat terang."))
                         .put("width_grid", JSONObject().put("type", "number").put("description", "Ketebalan garis grid 0.1..2 (default 0.3)."))
+                        .put("levels", JSONObject().put("type", "integer").put("description", "Tingkat kegelapan arsir gradien 4..6 (default 5, mode Garis realistis)."))
+                        .put("contour", JSONObject().put("type", "boolean").put("description", "true = kontur siluet digambar pertama sebelum arsiran."))
+                        .put("silhouette_first", JSONObject().put("type", "boolean").put("description", "true = urutan gelap ke terang agar bentuk terbaca duluan."))
+                        .put("deadline_s", JSONObject().put("type", "number").put("description", "Batas durasi detik; detail ekor dipotong agar muat, estimasi dilaporkan estimatedSeconds."))
                         .put("force", JSONObject().put("type", "boolean").put("description", "true = tetap gambar walau error template naik (default false)."))
                         .put("replace_plan", JSONObject().put("type", "boolean").put("description", "true untuk mengganti rencana preview."))
                         .put("label", JSONObject().put("type", "string").put("description", "Label singkat batch."))
@@ -504,6 +515,39 @@ object McpToolDefinitions {
                         .put("dry_run", JSONObject().put("type", "boolean").put("description", "true = hitung saja tanpa menghapus."))
                         .put("wait_until_done_ms", JSONObject().put("type", "integer").put("description", "Tunggu eksekusi selesai maks ms (default 60000) sebelum kembali ke pensil.")),
                     required = listOf("polygon")
+                )
+            )
+
+            put(
+                tool(
+                    name = "save_template_to_collection",
+                    description = "Simpan template acuan aktif ke koleksi tema Speed Draw dengan nama tema. Lakukan SEBELUM main untuk tema yang sering muncul: template diproses jadi stroke duluan, saat ronde jalan draw_theme langsung menggambar tanpa AI mikir/mengarang koordinat.",
+                    properties = JSONObject()
+                        .put("theme", JSONObject().put("type", "string").put("description", "Nama tema, mis. Monster")),
+                    required = listOf("theme")
+                )
+            )
+            put(
+                tool(
+                    name = "list_template_collection",
+                    description = "Daftar tema di koleksi template Speed Draw yang sudah diproses sebelum main.",
+                    properties = JSONObject(),
+                    required = emptyList()
+                )
+            )
+            put(
+                tool(
+                    name = "draw_theme",
+                    description = "SPEED DRAW tanpa AI mikir saat ronde jalan: tema dari argumen atau dibaca dari teks layar (tema+timer), dicocokkan ke koleksi template, langsung digambar urutan siluet/kontur -> fitur utama -> detail dan dipotong deadline_s (default 45, bisa diatur, tidak dikunci 120s) agar waktu habis tetap terbaca. Timer layar dibaca, reserve_s detik (default 5) disisakan untuk Submit yang ditekan PENGGUNA sendiri; Submit TIDAK PERNAH diketuk aplikasi. Tema tidak ada di koleksi: template paling mirip dipilih + dilaporkan matchSimilarity, koordinat tidak dikarang. dry_run=true hanya menghitung. Risiko ban Roblox ada: private server/akun tes disarankan.",
+                    properties = JSONObject()
+                        .put("theme", JSONObject().put("type", "string").put("description", "Tema yang tampil, mis. Monster. Kosong = baca dari teks layar."))
+                        .put("deadline_s", JSONObject().put("type", "number").put("description", "Batas durasi gambar detik (default 45)."))
+                        .put("reserve_s", JSONObject().put("type", "number").put("description", "Detik disisakan untuk Submit manual pengguna (default 5)."))
+                        .put("levels", JSONObject().put("type", "integer").put("description", "Tingkat arsir 4..6 (default 5)."))
+                        .put("max_strokes", JSONObject().put("type", "integer").put("description", "Batas stroke (default 900)."))
+                        .put("dry_run", JSONObject().put("type", "boolean").put("description", "true = hitung saja."))
+                        .put("wait_until_done_ms", JSONObject().put("type", "integer").put("description", "Tunggu selesai maks ms.")),
+                    required = emptyList()
                 )
             )
             put(

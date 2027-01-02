@@ -198,6 +198,12 @@ class McpBridgeEngine(
 
             "erase_region" -> handleEraseRegion(args)
 
+            "save_template_to_collection" -> handleSaveTemplateToCollection(args)
+
+            "list_template_collection" -> handleListTemplateCollection()
+
+            "draw_theme" -> handleDrawTheme(args)
+
             "get_chat_messages" -> handleGetChatMessages(args)
 
             "send_chat_reply", "reply_chat_message" -> handleSendChatReply(args)
@@ -585,13 +591,25 @@ class McpBridgeEngine(
         val maxStrokes = args.optInt("max_strokes", 600)
         val minValue = args.optDouble("min_value", com.example.composition.TemplateTrace.MIN_VALUE.toDouble()).toFloat()
         val widthGrid = args.optDouble("width_grid", 0.3).toFloat()
-        val trace = com.example.composition.TemplateTrace.generate(
+        val levels = args.optInt("levels", 5).coerceIn(4, 6)
+        var trace = com.example.composition.TemplateTrace.generate(
             guide = guide,
             maxStrokes = maxStrokes,
             minValue = minValue,
             bounds = cal.activeGridBounds(),
-            widthGrid = widthGrid
+            widthGrid = widthGrid,
+            levels = levels,
+            includeContour = args.optBoolean("contour", false),
+            silhouetteFirst = args.optBoolean("silhouette_first", false)
         )
+        val deadlineSec = args.optDouble("deadline_s", 0.0).toFloat()
+        var trimmedToDeadline = false
+        if (deadlineSec > 0f) {
+            val ordered = trace.commands.sortedByDescending { it.targetValue ?: 0f }
+            val trimmed = com.example.composition.TemplateTrace.trimToDeadline(ordered, deadlineSec)
+            trimmedToDeadline = trimmed.size < trace.commands.size
+            trace = trace.copy(commands = trimmed)
+        }
         if (trace.commands.isEmpty()) {
             return textToolResult(
                 "DITOLAK: template '${guide.name}' tidak menghasilkan arsiran (semua sel keepWhite/di luar region aktif, atau min_value terlalu tinggi). Turunkan min_value atau periksa region aktif.",
@@ -607,6 +625,9 @@ class McpBridgeEngine(
             .put("outsideRegionCellsSkipped", trace.outsideRegionCells)
             .put("spacingScaled", trace.spacingScaled)
             .put("spacingScale", trace.spacingScale.toDouble())
+            .put("levels", levels)
+            .put("estimatedSeconds", com.example.composition.TemplateTrace.estimateSeconds(trace.commands).toDouble())
+            .put("trimmedToDeadline", trimmedToDeadline)
             .put(
                 "bands",
                 JSONArray(trace.bands.map { b ->
@@ -636,6 +657,135 @@ class McpBridgeEngine(
         )
     }
 
+
+
+    private fun handleSaveTemplateToCollection(args: JSONObject): JSONObject {
+        val theme = args.optString("theme", "").trim()
+        if (theme.isEmpty()) {
+            return textToolResult("DITOLAK: sertakan 'theme' nama tema koleksi, mis. Monster.", isError = true)
+        }
+        val res = host.saveTemplateToCollection(theme)
+        return if (res.isFailure) {
+            textToolResult("Gagal menyimpan koleksi: ${res.exceptionOrNull()?.message}", isError = true)
+        } else {
+            textToolResult(
+                JSONObject().put("tool", "save_template_to_collection").put("theme", theme)
+                    .put("collection", JSONArray(host.listTemplateCollection()))
+                    .put("message", res.getOrThrow() + " Template diproses jadi stroke SEBELUM main; saat ronde jalan aplikasi langsung menggambar tanpa menunggu AI.")
+                    .toString(),
+                isError = false
+            )
+        }
+    }
+
+    private fun handleListTemplateCollection(): JSONObject {
+        val collection = host.listTemplateCollection()
+        return textToolResult(
+            JSONObject().put("tool", "list_template_collection")
+                .put("collection", JSONArray(collection))
+                .put("count", collection.size)
+                .put("message", if (collection.isEmpty())
+                    "Koleksi kosong. Tempel gambar acuan tema yang sering muncul di Studio, lalu save_template_to_collection {theme} sebelum main."
+                else "Koleksi tema siap: draw_theme langsung menggambar tanpa AI mengarang koordinat.")
+                .toString(),
+            isError = false
+        )
+    }
+
+    /**
+     * draw_theme: Speed Draw tanpa AI mikir saat ronde jalan.
+     * Tema dari argumen, atau dibaca dari teks layar (tema+timer, baca saja),
+     * dicocokkan ke koleksi template yang diproses sebelum main. Urutan
+     * siluet/kontur -> fitur utama (gelap) -> detail (terang), dipotong
+     * deadline agar waktu habis pun gambar terbaca. Timer layar dibaca dan
+     * disisakan reserve_s detik untuk Submit yang ditekan PENGGUNA sendiri —
+     * tool ini TIDAK PERNAH mengetuk Submit. Tema tidak ada di koleksi:
+     * template paling mirip dipilih dan dilaporkan, koordinat tidak dikarang.
+     * Durasi bisa diatur lewat deadline_s (tidak dikunci 120s).
+     */
+    private suspend fun handleDrawTheme(args: JSONObject): JSONObject {
+        val cal = host.getCalibration()
+        if (!cal.isReadyForExecution) {
+            return textToolResult("DITOLAK: Kalibrasi canvas belum dikonfirmasi pengguna.", isError = true)
+        }
+        val collection = host.listTemplateCollection()
+        if (collection.isEmpty()) {
+            return textToolResult(
+                JSONObject().put("tool", "draw_theme").put("status", "collection_empty")
+                    .put("message", "Koleksi template kosong. Sebelum main: tempel gambar acuan tema yang sering muncul di Studio lalu save_template_to_collection {theme}. Saat ronde jalan tidak ada AI yang mengarang koordinat.")
+                    .toString(),
+                isError = true
+            )
+        }
+        val texts = host.readScreenTexts()
+        val timerSec = com.example.composition.ThemeMatch.parseTimerSeconds(texts)
+        val themeArg = args.optString("theme", "").trim()
+        val themeFromScreen = if (themeArg.isEmpty())
+            com.example.composition.ThemeMatch.findThemeInTexts(texts, collection) else null
+        val theme = themeArg.ifEmpty { themeFromScreen ?: "" }
+        if (theme.isEmpty()) {
+            return textToolResult(
+                JSONObject().put("tool", "draw_theme").put("status", "theme_not_found")
+                    .put("collection", JSONArray(collection))
+                    .put("timerSeconds", timerSec ?: JSONObject.NULL)
+                    .put("message", "Tema tidak terbaca dari teks layar dan tidak diberikan. Panggil draw_theme {theme:\"...\"} dengan tema yang tampil; aplikasi mencocokkan ke koleksi, bukan mengarang gambar.")
+                    .toString(),
+                isError = true
+            )
+        }
+        val match = com.example.composition.ThemeMatch.bestMatch(theme, collection)!!
+        val guide = host.loadTemplateFromCollection(match.theme)
+            ?: return textToolResult(
+                "Gagal memuat template koleksi '${match.theme}'.",
+                isError = true
+            )
+        val reserveSec = args.optDouble("reserve_s", 5.0).toFloat().coerceIn(0f, 30f)
+        var deadlineSec = args.optDouble("deadline_s", 45.0).toFloat().coerceIn(5f, 600f)
+        if (timerSec != null) {
+            deadlineSec = minOf(deadlineSec, (timerSec - reserveSec).coerceAtLeast(5f))
+        }
+        val levels = args.optInt("levels", 5).coerceIn(4, 6)
+        val trace = com.example.composition.TemplateTrace.generate(
+            guide = guide,
+            maxStrokes = args.optInt("max_strokes", 900),
+            bounds = cal.activeGridBounds(),
+            widthGrid = args.optDouble("width_grid", 0.35).toFloat(),
+            levels = levels,
+            includeContour = true,
+            silhouetteFirst = true
+        )
+        if (trace.commands.isEmpty()) {
+            return textToolResult("Template '${match.theme}' tidak menghasilkan stroke.", isError = true)
+        }
+        val ordered = trace.commands.sortedByDescending { it.targetValue ?: 0f }
+        val trimmed = com.example.composition.TemplateTrace.trimToDeadline(ordered, deadlineSec)
+        val dryRun = args.optBoolean("dry_run", false)
+        val extra = JSONObject()
+            .put("tool", "draw_theme")
+            .put("theme", theme)
+            .put("themeSource", if (themeArg.isNotEmpty()) "argument" else "screen_text")
+            .put("matchedTemplate", match.theme)
+            .put("matchSimilarity", match.similarity.toDouble())
+            .put("exactMatch", match.exact)
+            .put("timerSeconds", timerSec ?: JSONObject.NULL)
+            .put("reserveSecondsForUserSubmit", reserveSec.toDouble())
+            .put("deadlineSeconds", deadlineSec.toDouble())
+            .put("estimatedSeconds", com.example.composition.TemplateTrace.estimateSeconds(trimmed).toDouble())
+            .put("generatedStrokes", trace.commands.size)
+            .put("strokesAfterDeadlineTrim", trimmed.size)
+            .put("order", "siluet/kontur -> fitur utama gelap -> detail terang")
+            .put("submitNote", "Submit TIDAK pernah diketuk aplikasi; sisakan reserve detik dan tekan Submit sendiri.")
+            .put("riskNote", "Otomatisasi menggambar di Roblox berisiko ban; pakai private server/akun tes, untuk pemakaian sendiri.")
+        return executeStrokeCommands(
+            commands = trimmed, cal = cal,
+            label = "Speed Draw tema $theme",
+            replacePlan = true, macroReady = true,
+            reply = args.optString("reply", "").trim(),
+            agentName = args.optString("agent_name", "Muse").trim().ifBlank { "Muse" },
+            extraSummary = extra, templateGate = false, dryRun = dryRun,
+            waitUntilDoneMs = args.optLong("wait_until_done_ms", 0L).coerceIn(0L, 120_000L)
+        )
+    }
 
     /**
      * Kalibrasi efektif untuk kontrol: profil terkonfirmasi pengguna untuk

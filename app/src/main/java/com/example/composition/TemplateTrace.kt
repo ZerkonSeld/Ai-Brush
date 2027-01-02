@@ -85,7 +85,10 @@ object TemplateTrace {
         maxStrokes: Int = 600,
         minValue: Float = MIN_VALUE,
         bounds: GridRegionBounds? = null,
-        widthGrid: Float = 0.3f
+        widthGrid: Float = 0.3f,
+        levels: Int = 5,
+        includeContour: Boolean = false,
+        silhouetteFirst: Boolean = false
     ): Result {
         val cap = maxStrokes.coerceIn(10, MAX_STROKES)
         val threshold = minValue.coerceIn(0.03f, 0.9f)
@@ -143,16 +146,29 @@ object TemplateTrace {
         }
 
         var scale = 1f
-        var commands = buildCommands(bands, scale, widthGrid)
+        var commands = buildCommands(bands, scale, widthGrid, levels)
         while (commands.size > cap && scale < 4f) {
             scale *= 1.3f
-            commands = buildCommands(bands, scale, widthGrid)
+            commands = buildCommands(bands, scale, widthGrid, levels)
         }
         val truncated = commands.size > cap
         if (truncated) {
             // Kelebihan terakhir: pertahankan yang paling gelap (bentuk utama),
             // dan laporkan lewat spacingScaled agar tidak diam-diam.
             commands = commands.sortedByDescending { it.targetValue ?: 0f }.take(cap)
+        }
+
+        if (includeContour) {
+            // Kontur/siluet dulu: bentuk terbaca walau waktu habis di tengah arsir.
+            val contour = contourCommands(guide, bounds, widthGrid)
+            commands = contour + commands
+            if (commands.size > cap) {
+                commands = contour + commands.drop(contour.size)
+                    .sortedByDescending { it.targetValue ?: 0f }
+                    .take((cap - contour.size).coerceAtLeast(0))
+            }
+        } else if (silhouetteFirst) {
+            commands = commands.sortedByDescending { it.targetValue ?: 0f }
         }
 
         val stats = commands.groupBy { bandLabel(it.targetValue ?: 0f) }
@@ -178,10 +194,76 @@ object TemplateTrace {
         )
     }
 
-    private fun buildCommands(bands: List<Band>, scale: Float, widthGrid: Float): List<RawStrokeCommand> {
+    /** Spacing per tingkat terkuantisasi 4..6 tingkat (mode Garis realistis). */
+    fun spacingForLevel(value: Float, levels: Int): Float {
+        val lv = levels.coerceIn(4, 6)
+        val step = (value.coerceIn(0f, 1f) * lv).toInt().coerceIn(0, lv - 1)
+        // Tingkat tertinggi paling rapat.
+        val t = step.toFloat() / (lv - 1).coerceAtLeast(1)
+        return 2.1f + (0.5f - 2.1f) * t
+    }
+
+    /**
+     * Kontur siluet dari value map: segmen batas sel gelap/terang
+     * (marching-squares sederhana per tepi sel). Digambar pertama agar
+     * bentuk utama terbaca sebelum arsiran gradien.
+     */
+    fun contourCommands(
+        guide: TemplateGuide,
+        bounds: GridRegionBounds? = null,
+        widthGrid: Float = 0.35f,
+        threshold: Float = 0.35f
+    ): List<RawStrokeCommand> {
+        val cells = TemplateGuide.CELLS
+        fun dark(c: Int, r: Int): Boolean =
+            c in 0 until cells && r in 0 until cells &&
+                guide.cellValue[r * cells + c] >= threshold
+        val out = mutableListOf<RawStrokeCommand>()
+        fun seg(x1: Float, y1: Float, x2: Float, y2: Float) {
+            if (bounds != null && !bounds.contains((x1 + x2) / 2f, (y1 + y2) / 2f)) return
+            out += RawStrokeCommand(
+                points = listOf(GridPoint(x1, y1), GridPoint(x2, y2)),
+                phase = "CONTOUR", region = "trace-kontur",
+                targetValue = 0.9f, directionDeg = 0f,
+                reason = "kontur siluet template (digambar pertama)",
+                internalOnly = false,
+                widthGrid = widthGrid.coerceIn(0.1f, 2f), pressure = 0.85f,
+                smoothing = false
+            )
+        }
+        for (r in 0 until cells) for (c in 0 until cells) {
+            if (!dark(c, r)) continue
+            val x0 = c * 2f; val y0 = r * 2f; val x1 = x0 + 2f; val y1 = y0 + 2f
+            if (!dark(c, r - 1)) seg(x0, y0, x1, y0)
+            if (!dark(c, r + 1)) seg(x0, y1, x1, y1)
+            if (!dark(c - 1, r)) seg(x0, y0, x0, y1)
+            if (!dark(c + 1, r)) seg(x1, y0, x1, y1)
+        }
+        return out
+    }
+
+    /** Estimasi detik eksekusi: gesture per stroke + jeda antar stroke. */
+    fun estimateSeconds(commands: List<RawStrokeCommand>, secondsPerStroke: Float = 0.32f): Float =
+        commands.size * secondsPerStroke
+
+    /**
+     * Potong daftar terurut (siluet -> fitur -> detail) agar muat deadline:
+     * yang dibuang selalu ekor detail, bukan bentuk utama.
+     */
+    fun trimToDeadline(
+        commands: List<RawStrokeCommand>,
+        deadlineSeconds: Float,
+        secondsPerStroke: Float = 0.32f
+    ): List<RawStrokeCommand> {
+        if (deadlineSeconds <= 0f) return commands
+        val maxCount = (deadlineSeconds / secondsPerStroke).toInt().coerceAtLeast(1)
+        return commands.take(maxCount)
+    }
+
+    private fun buildCommands(bands: List<Band>, scale: Float, widthGrid: Float, levels: Int = 5): List<RawStrokeCommand> {
         val out = mutableListOf<RawStrokeCommand>()
         for (band in bands) {
-            val spacing = spacingForValue(band.meanValue) * scale
+            val spacing = spacingForLevel(band.meanValue, levels) * scale
             val polygon = listOf(
                 GridPoint(band.minX, band.minY),
                 GridPoint(band.maxX, band.minY),

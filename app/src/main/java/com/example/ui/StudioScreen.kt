@@ -297,6 +297,12 @@ fun StudioScreen(
                         }
                     }
 
+                    Text(
+                        "Speed Draw: simpan tema yang sering muncul ke koleksi lewat agent (save_template_to_collection) SEBELUM main, lalu draw_theme menggambar siluet→detail dalam deadline tanpa AI mengarang koordinat. Submit tetap ditekan sendiri. Risiko ban Roblox ada — pakai private server/akun tes, pemakaian sendiri saja.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth().testTag("speed_draw_risk_note")
+                    )
+
                     if (uiState.templateGuideName != null) {
                         Text(
                             "Panduan template aktif: ${uiState.templateGuideName} — agent membaca value map + arah arsir lewat MCP get_template_guide sebelum menggambar.",
