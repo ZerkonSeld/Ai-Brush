@@ -335,7 +335,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "hatch_region",
-                    description = "ARSIR MATEMATIS RATA: agent cukup kirim area poligon + sudut + jarak/kepadatan, aplikasi membuat garis arsir sejajar berjarak rata dan memotongnya tepat di batas poligon (jangan mengetik koordinat tiap garis). Grid 0..50. angle_deg: 0=mendatar, 90=tegak, 45=diagonal turun, -45=diagonal naik. spacing=jarak antar garis satuan grid (0.35..5, mis. 0.8 rapat rapi untuk brush kecil); atau density 0..1 sebagai alternatif (1=paling rapat). Maks 240 garis per panggilan. Melewati StrokeValidator + SafetyGuard + region aktif yang sama dengan draw_strokes. Bila template acuan aktif dan arsir menaikkan error template (area keepWhite), DITOLAK seperti simulate_strokes kecuali force=true. dry_run=true hanya menghitung garis+error tanpa menggambar. Contoh: {\"polygon\":[[15,10],[35,10],[38,30],[20,38],[13,25]],\"angle_deg\":45,\"spacing\":0.8,\"region\":\"rambut\",\"targetValue\":0.9,\"reason\":\"massa gelap rambut mengikuti flow template\"}",
+                    description = "ARSIR MATEMATIS RATA: agent cukup kirim area poligon + sudut + jarak/kepadatan, aplikasi membuat garis arsir sejajar berjarak rata dan memotongnya tepat di batas poligon (jangan mengetik koordinat tiap garis). Grid 0..50. angle_deg: 0=mendatar, 90=tegak, 45=diagonal turun, -45=diagonal naik. spacing=jarak antar garis satuan grid (0.35..5, mis. 0.8 rapat rapi untuk brush kecil); atau density 0..1 sebagai alternatif (1=paling rapat). Mode: lines (default sejajar), cross (dua keluarga bersilangan, cross_angle_deg default 90, untuk gelap pekat), curve (garis melengkung sinus mengikuti kontur/flow, curve_amplitude default 0.8 grid, untuk rambut/jubah tidak kaku). Maks 240 garis per panggilan. Melewati StrokeValidator + SafetyGuard + region aktif yang sama dengan draw_strokes. Bila template acuan aktif dan arsir menaikkan error template (area keepWhite), DITOLAK seperti simulate_strokes kecuali force=true. dry_run=true hanya menghitung garis+error tanpa menggambar. Contoh: {\"polygon\":[[15,10],[35,10],[38,30],[20,38],[13,25]],\"angle_deg\":45,\"spacing\":0.8,\"region\":\"rambut\",\"targetValue\":0.9,\"reason\":\"massa gelap rambut mengikuti flow template\"}",
                     properties = JSONObject()
                         .put(
                             "polygon",
@@ -350,6 +350,9 @@ object McpToolDefinitions {
                                 .put("type", "number")
                                 .put("description", "Sudut arah garis arsir derajat: 0 mendatar, 90 tegak, 45 diagonal turun, -45 diagonal naik. Default 45.")
                         )
+                        .put("mode", JSONObject().put("type", "string").put("description", "lines|cross|curve. Default lines."))
+                        .put("cross_angle_deg", JSONObject().put("type", "number").put("description", "Offset sudut keluarga kedua mode cross (default 90)."))
+                        .put("curve_amplitude", JSONObject().put("type", "number").put("description", "Amplitudo lengkung mode curve satuan grid 0..3 (default 0.8)."))
                         .put(
                             "spacing",
                             JSONObject()
@@ -487,6 +490,20 @@ object McpToolDefinitions {
                     properties = JSONObject()
                         .put("hex", JSONObject().put("type", "string").put("description", "Warna hex, mis. #8B5A2B")),
                     required = listOf("hex")
+                )
+            )
+
+            put(
+                tool(
+                    name = "erase_region",
+                    description = "Hapus area poligon grid 0..50 dengan penghapus aplikasi target yang SUDAH terkalibrasi pengguna: aplikasi mengetuk tombol penghapus, mengarsir area itu untuk menghapus, menunggu selesai, lalu kembali ke pensil bila terkalibrasi. Marker penghapus null = status not_calibrated jujur, koordinat tidak ditebak. dry_run=true hanya menghitung. Untuk membatalkan stroke terakhir pakai undo {\"count\":3} (batch 1..10). Contoh: {\"polygon\":[[10,10],[20,10],[20,20],[10,20]],\"spacing\":1.2,\"region\":\"coretan salah\"}",
+                    properties = JSONObject()
+                        .put("polygon", JSONObject().put("type", "array").put("description", "Poligon area hapus [x,y] grid 0..50, minimal 3 titik."))
+                        .put("spacing", JSONObject().put("type", "number").put("description", "Jarak garis hapus satuan grid (default 1.2)."))
+                        .put("region", JSONObject().put("type", "string").put("description", "Nama area yang dihapus."))
+                        .put("dry_run", JSONObject().put("type", "boolean").put("description", "true = hitung saja tanpa menghapus."))
+                        .put("wait_until_done_ms", JSONObject().put("type", "integer").put("description", "Tunggu eksekusi selesai maks ms (default 60000) sebelum kembali ke pensil.")),
+                    required = listOf("polygon")
                 )
             )
             put(

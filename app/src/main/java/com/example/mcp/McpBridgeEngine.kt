@@ -196,6 +196,8 @@ class McpBridgeEngine(
 
             "undo" -> handleUndo(args)
 
+            "erase_region" -> handleEraseRegion(args)
+
             "get_chat_messages" -> handleGetChatMessages(args)
 
             "send_chat_reply", "reply_chat_message" -> handleSendChatReply(args)
@@ -496,7 +498,22 @@ class McpBridgeEngine(
             return textToolResult("DITOLAK: 'spacing' harus > 0 (satuan grid, mis. 0.8).", isError = true)
         }
 
-        val hatch = com.example.composition.HatchRegion.generate(polygon, angleDeg, spacing)
+        val mode = args.optString("mode", "lines").trim().lowercase()
+        val hatch = when (mode) {
+            "lines" -> com.example.composition.HatchRegion.generate(polygon, angleDeg, spacing)
+            "cross" -> com.example.composition.HatchRegion.generateCross(
+                polygon, angleDeg, spacing,
+                crossAngleOffsetDeg = args.optDouble("cross_angle_deg", 90.0).toFloat()
+            )
+            "curve" -> com.example.composition.HatchRegion.generateCurved(
+                polygon, angleDeg, spacing,
+                amplitude = args.optDouble("curve_amplitude", 0.8).toFloat()
+            )
+            else -> return textToolResult(
+                "DITOLAK: mode '$mode' tidak dikenal. Pakai lines|cross|curve.",
+                isError = true
+            )
+        }
         if (hatch.segments.isEmpty()) {
             return textToolResult(
                 "DITOLAK: poligon terlalu kecil/sempit untuk spacing ${hatch.spacingUsed}, tidak ada garis arsir yang muat.",
@@ -514,12 +531,15 @@ class McpBridgeEngine(
                 reason = reason,
                 internalOnly = false,
                 widthGrid = widthGrid,
-                pressure = 0.8f
+                pressure = 0.8f,
+                // Lengkungan curve jangan diratakan smoothing validator.
+                smoothing = if (mode == "curve") false else null
             )
         }
         val label = args.optString("label", "Arsir $region").ifBlank { "Arsir $region" }
         val extra = JSONObject()
             .put("tool", "hatch_region")
+            .put("mode", mode)
             .put("generatedLines", hatch.segments.size)
             .put("angleDeg", hatch.angleDegUsed.toDouble())
             .put("spacing", hatch.spacingUsed.toDouble())
@@ -654,6 +674,7 @@ class McpBridgeEngine(
         ControlDef("size_slider", "slider", cal.sizeSlider != null, rect = cal.sizeSlider, hint = "Seret kotak Slider Ukuran di tab Kalibrasi."),
         ControlDef("opacity_slider", "slider", cal.opacitySlider != null, rect = cal.opacitySlider, hint = "Seret kotak Slider Opacity di tab Kalibrasi."),
         ControlDef("undo", "button", cal.undoButton != null, cal.undoButton, hint = "Tandai Undo di tab Kalibrasi."),
+        ControlDef("eraser", "button", cal.eraserButton != null, cal.eraserButton, hint = "Tandai Penghapus di tab Kalibrasi."),
         ControlDef("color_palette", "palette", cal.colorPalette != null, rect = cal.colorPalette, hint = "Seret kotak Palet Warna (${cal.paletteCols}x${cal.paletteRows}) di tab Kalibrasi."),
         ControlDef("hue_slider", "slider", cal.hueSlider != null, rect = cal.hueSlider, hint = "Seret kotak Slider Hue di tab Kalibrasi."),
         ControlDef("sv_box", "sv_box", cal.svBox != null, rect = cal.svBox, hint = "Seret kotak Gelap-Terang (SV) di tab Kalibrasi."),
@@ -1098,6 +1119,106 @@ class McpBridgeEngine(
                 else "Undo berhenti di $done dari $count: $failure"
             )
         return textToolResult(summary.toString(), isError = done == 0)
+    }
+
+
+    /**
+     * erase_region: hapus area poligon dengan penghapus aplikasi target.
+     * Ketuk tombol penghapus TERKALIBRASI, arsir area itu (gesture yang sama
+     * seperti menggambar, tapi alat aktif penghapus), tunggu selesai, lalu
+     * kembali ke pensil bila terkalibrasi. Marker penghapus null =
+     * not_calibrated jujur, koordinat tidak ditebak. Untuk membatalkan
+     * stroke terakhir pakai undo {count} (batch 1..10).
+     */
+    private suspend fun handleEraseRegion(args: JSONObject): JSONObject {
+        val (cal, profileStatus) = effectiveCalibration()
+        if (!cal.isReadyForExecution) {
+            return textToolResult(
+                "DITOLAK: Kalibrasi canvas belum dikonfirmasi pengguna.",
+                isError = true
+            )
+        }
+        val eraser = cal.eraserButton
+            ?: return textToolResult(
+                JSONObject().put("tool", "erase_region").put("status", "not_calibrated")
+                    .put("profileStatus", profileStatus)
+                    .put("message", "Tombol penghapus belum terkalibrasi. Minta pengguna menandai Penghapus di tab Kalibrasi lalu Konfirmasi & Simpan; koordinat tidak ditebak. Alternatif: undo {count} bila marker Undo ada.")
+                    .toString(),
+                isError = true
+            )
+        val polygonArr = args.optJSONArray("polygon")
+            ?: return textToolResult(
+                "DITOLAK: field 'polygon' wajib array titik grid 0..50.",
+                isError = true
+            )
+        val polygon = mutableListOf<com.example.domain.GridPoint>()
+        for (i in 0 until polygonArr.length()) {
+            val pt = polygonArr.optJSONArray(i)
+                ?: return textToolResult("DITOLAK: polygon[$i] wajib [x,y].", isError = true)
+            val x = pt.optDouble(0, Double.NaN).toFloat()
+            val y = pt.optDouble(1, Double.NaN).toFloat()
+            if (x.isNaN() || y.isNaN() || x !in 0f..50f || y !in 0f..50f) {
+                return textToolResult("DITOLAK: polygon[$i] di luar grid 0..50.", isError = true)
+            }
+            polygon.add(com.example.domain.GridPoint(x, y))
+        }
+        if (polygon.size < 3) {
+            return textToolResult("DITOLAK: polygon minimal 3 titik.", isError = true)
+        }
+        val spacing = args.optDouble("spacing", 1.2).toFloat()
+        if (spacing.isNaN() || spacing <= 0f) {
+            return textToolResult("DITOLAK: spacing harus > 0.", isError = true)
+        }
+        val verdict = SafetyGuard.checkToolTap(eraser, cal, toolName = "eraser")
+        if (verdict is SafetyVerdict.Blocked) {
+            return textToolResult("DIBLOKIR SafetyGuard: ${verdict.reason}", isError = true)
+        }
+        val dryRun = args.optBoolean("dry_run", false)
+        if (!dryRun) {
+            val tap = host.tapNormalizedPoint(eraser, "eraser")
+            if (tap.isFailure) {
+                return textToolResult(
+                    "Gagal memilih penghapus: ${tap.exceptionOrNull()?.message}",
+                    isError = true
+                )
+            }
+            kotlinx.coroutines.delay(400)
+        }
+        val hatch = com.example.composition.HatchRegion.generate(polygon, 0f, spacing)
+        if (hatch.segments.isEmpty()) {
+            return textToolResult("DITOLAK: poligon terlalu kecil untuk dihapus dengan spacing $spacing.", isError = true)
+        }
+        val region = args.optString("region", "hapus").trim().ifBlank { "hapus" }
+        val commands = hatch.segments.map { segment ->
+            com.example.domain.RawStrokeCommand(
+                points = segment, phase = "SHADING", region = region,
+                targetValue = 0f, directionDeg = 0f,
+                reason = "hapus area $region dengan penghapus terkalibrasi",
+                internalOnly = false, widthGrid = 1.2f, pressure = 0.8f
+            )
+        }
+        val extra = JSONObject()
+            .put("tool", "erase_region")
+            .put("generatedLines", hatch.segments.size)
+            .put("spacing", hatch.spacingUsed.toDouble())
+            .put("profileStatus", profileStatus)
+        val result = executeStrokeCommands(
+            commands = commands, cal = cal, label = "Hapus $region",
+            replacePlan = false, macroReady = true,
+            reply = args.optString("reply", "").trim(),
+            agentName = args.optString("agent_name", "Muse").trim().ifBlank { "Muse" },
+            extraSummary = extra, templateGate = false, dryRun = dryRun,
+            waitUntilDoneMs = args.optLong("wait_until_done_ms", 60_000L).coerceIn(0L, 120_000L)
+        )
+        // Kembali ke pensil hanya bila eksekusi benar-benar sudah idle;
+        // mengganti alat di tengah gesture akan merusak hapusan.
+        if (!dryRun && cal.pencil != null) {
+            val status = host.getExecutionStatus()
+            if (!status.isRunning && !status.isPaused) {
+                host.tapNormalizedPoint(cal.pencil, "pencil")
+            }
+        }
+        return result
     }
 
     /**

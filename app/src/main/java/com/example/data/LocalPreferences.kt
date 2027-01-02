@@ -58,6 +58,7 @@ class LocalPreferences(context: Context) {
             sizeSlider = readRect(KEY_SIZE_SLIDER),
             opacitySlider = readRect(KEY_OPACITY_SLIDER),
             undoButton = readPoint(KEY_UNDO_BUTTON),
+            eraserButton = readPoint(KEY_ERASER_BUTTON),
             colorPalette = readRect(KEY_COLOR_PALETTE),
             paletteCols = prefs.getInt(KEY_PALETTE_COLS, 8),
             paletteRows = prefs.getInt(KEY_PALETTE_ROWS, 4),
@@ -85,6 +86,7 @@ class LocalPreferences(context: Context) {
         writeRect(editor, KEY_SIZE_SLIDER, map.sizeSlider)
         writeRect(editor, KEY_OPACITY_SLIDER, map.opacitySlider)
         writePoint(editor, KEY_UNDO_BUTTON, map.undoButton)
+        writePoint(editor, KEY_ERASER_BUTTON, map.eraserButton)
         writeRect(editor, KEY_COLOR_PALETTE, map.colorPalette)
         editor.putInt(KEY_PALETTE_COLS, map.paletteCols.coerceIn(1, 32))
         editor.putInt(KEY_PALETTE_ROWS, map.paletteRows.coerceIn(1, 32))
@@ -124,7 +126,7 @@ class LocalPreferences(context: Context) {
             .put("canvas", rect(map.canvas)).put("pencil", point(map.pencil))
             .put("colorPanel", point(map.colorPanel)).put("blackColor", point(map.blackColor))
             .put("sizeSlider", rect(map.sizeSlider)).put("opacitySlider", rect(map.opacitySlider))
-            .put("undoButton", point(map.undoButton)).put("colorPalette", rect(map.colorPalette))
+            .put("undoButton", point(map.undoButton)).put("eraserButton", point(map.eraserButton)).put("colorPalette", rect(map.colorPalette))
             .put("paletteCols", map.paletteCols).put("paletteRows", map.paletteRows)
             .put("hueSlider", rect(map.hueSlider)).put("svBox", rect(map.svBox))
             .put("hexInput", point(map.hexInput)).put("colorIndicator", point(map.colorIndicator))
@@ -160,6 +162,7 @@ class LocalPreferences(context: Context) {
             canvas = rect("canvas"), pencil = point("pencil"), colorPanel = point("colorPanel"),
             blackColor = point("blackColor"), sizeSlider = rect("sizeSlider"),
             opacitySlider = rect("opacitySlider"), undoButton = point("undoButton"),
+            eraserButton = point("eraserButton"),
             colorPalette = rect("colorPalette"), paletteCols = o.optInt("paletteCols", 8),
             paletteRows = o.optInt("paletteRows", 4), hueSlider = rect("hueSlider"),
             svBox = rect("svBox"), hexInput = point("hexInput"), colorIndicator = point("colorIndicator"),
@@ -180,7 +183,7 @@ class LocalPreferences(context: Context) {
             .remove(KEY_BLACK_COLOR)
             .remove(KEY_SIZE_SLIDER)
             .remove(KEY_OPACITY_SLIDER)
-            .remove(KEY_UNDO_BUTTON)
+            .remove(KEY_UNDO_BUTTON).remove(KEY_ERASER_BUTTON)
             .remove(KEY_COLOR_PALETTE).remove(KEY_PALETTE_COLS).remove(KEY_PALETTE_ROWS)
             .remove(KEY_HUE_SLIDER).remove(KEY_SV_BOX).remove(KEY_HEX_INPUT).remove(KEY_COLOR_INDICATOR)
             .remove(KEY_PROFILE_PACKAGE).remove(KEY_PROFILE_ORIENTATION)
@@ -249,6 +252,7 @@ class LocalPreferences(context: Context) {
         private const val KEY_SIZE_SLIDER = "cal_size_slider"
         private const val KEY_OPACITY_SLIDER = "cal_opacity_slider"
         private const val KEY_UNDO_BUTTON = "cal_undo_button"
+        private const val KEY_ERASER_BUTTON = "cal_eraser_button"
         private const val KEY_COLOR_PALETTE = "cal_color_palette"
         private const val KEY_PALETTE_COLS = "cal_palette_cols"
         private const val KEY_PALETTE_ROWS = "cal_palette_rows"

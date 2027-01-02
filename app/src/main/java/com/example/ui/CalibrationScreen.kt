@@ -75,6 +75,7 @@ private enum class EditTarget(val label: String) {
     SIZE_SLIDER("Slider Ukuran"),
     OPACITY_SLIDER("Slider Opacity"),
     UNDO("Undo"),
+    ERASER("Penghapus"),
     COLOR_PALETTE("Palet Warna"),
     HUE_SLIDER("Slider Hue"),
     SV_BOX("Kotak Gelap-Terang"),
@@ -263,6 +264,7 @@ fun CalibrationScreen(
                                         EditTarget.COLOR_PANEL -> latestOnUpdateMarker("colorPanel", NormalizedPoint(nx, ny))
                                         EditTarget.BLACK -> latestOnUpdateMarker("blackColor", NormalizedPoint(nx, ny))
                                         EditTarget.UNDO -> latestOnUpdateMarker("undoButton", NormalizedPoint(nx, ny))
+                                        EditTarget.ERASER -> latestOnUpdateMarker("eraserButton", NormalizedPoint(nx, ny))
                                         EditTarget.HEX_INPUT -> latestOnUpdateMarker("hexInput", NormalizedPoint(nx, ny))
                                         EditTarget.COLOR_INDICATOR -> latestOnUpdateMarker("colorIndicator", NormalizedPoint(nx, ny))
                                         EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER ->
@@ -388,6 +390,7 @@ fun CalibrationScreen(
                                         EditTarget.COLOR_PANEL -> latestOnUpdateMarker("colorPanel", NormalizedPoint(nx, ny))
                                         EditTarget.BLACK -> latestOnUpdateMarker("blackColor", NormalizedPoint(nx, ny))
                                         EditTarget.UNDO -> latestOnUpdateMarker("undoButton", NormalizedPoint(nx, ny))
+                                        EditTarget.ERASER -> latestOnUpdateMarker("eraserButton", NormalizedPoint(nx, ny))
                                         EditTarget.HEX_INPUT -> latestOnUpdateMarker("hexInput", NormalizedPoint(nx, ny))
                                         EditTarget.COLOR_INDICATOR -> latestOnUpdateMarker("colorIndicator", NormalizedPoint(nx, ny))
                                         EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER, EditTarget.COLOR_PALETTE, EditTarget.HUE_SLIDER, EditTarget.SV_BOX -> {
@@ -778,11 +781,12 @@ fun CalibrationScreen(
                             Text("Hapus Zona")
                         }
                     }
-                    EditTarget.PENCIL, EditTarget.COLOR_PANEL, EditTarget.BLACK, EditTarget.UNDO, EditTarget.HEX_INPUT, EditTarget.COLOR_INDICATOR -> {
+                    EditTarget.PENCIL, EditTarget.COLOR_PANEL, EditTarget.BLACK, EditTarget.UNDO, EditTarget.ERASER, EditTarget.HEX_INPUT, EditTarget.COLOR_INDICATOR -> {
                         val key = when (activeTarget) {
                             EditTarget.PENCIL -> "pencil"
                             EditTarget.COLOR_PANEL -> "colorPanel"
                             EditTarget.UNDO -> "undoButton"
+                            EditTarget.ERASER -> "eraserButton"
                             EditTarget.HEX_INPUT -> "hexInput"
                             EditTarget.COLOR_INDICATOR -> "colorIndicator"
                             else -> "blackColor"
@@ -845,6 +849,7 @@ fun CalibrationScreen(
                     DetectionRow("Slider Ukuran", cal.sizeSlider?.let { "%.2f..%.2f".format(it.left, it.right) })
                     DetectionRow("Slider Opacity", cal.opacitySlider?.let { "%.2f..%.2f".format(it.left, it.right) })
                     DetectionRow("Tombol Undo", cal.undoButton?.let { "%.2f, %.2f".format(it.x, it.y) })
+                    DetectionRow("Penghapus", cal.eraserButton?.let { "%.2f, %.2f".format(it.x, it.y) })
                     DetectionRow("Palet Warna", cal.colorPalette?.let { "${cal.paletteCols}x${cal.paletteRows} kotak" })
                     DetectionRow("Slider Hue", cal.hueSlider?.let { "%.2f..%.2f".format(it.left, it.right) })
                     DetectionRow("Kotak Gelap-Terang", cal.svBox?.let { "%.2f,%.2f → %.2f,%.2f".format(it.left, it.top, it.right, it.bottom) })

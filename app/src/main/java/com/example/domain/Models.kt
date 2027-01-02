@@ -150,6 +150,8 @@ data class CalibrationMap(
     val opacitySlider: NormalizedRect? = null,
     /** Tombol undo aplikasi target terkalibrasi pengguna; null = belum terdeteksi. */
     val undoButton: NormalizedPoint? = null,
+    /** Tombol penghapus aplikasi target terkalibrasi pengguna (erase_region). */
+    val eraserButton: NormalizedPoint? = null,
     /** Area palet kotak warna siap pakai terkalibrasi pengguna (set_color membaca pixel tiap kotak). */
     val colorPalette: NormalizedRect? = null,
     val paletteCols: Int = 8,
@@ -275,6 +277,7 @@ fun CalibrationMap.mergedWithScan(scanned: CalibrationMap): CalibrationMap =
         sizeSlider = scanned.sizeSlider ?: sizeSlider,
         opacitySlider = scanned.opacitySlider ?: opacitySlider,
         undoButton = scanned.undoButton ?: undoButton,
+        eraserButton = scanned.eraserButton ?: eraserButton,
         colorPalette = scanned.colorPalette ?: colorPalette,
         paletteCols = if (scanned.colorPalette != null) scanned.paletteCols else paletteCols,
         paletteRows = if (scanned.colorPalette != null) scanned.paletteRows else paletteRows,

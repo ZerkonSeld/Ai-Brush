@@ -1608,4 +1608,83 @@ class ExampleRobolectricTest {
         assertTrue(tools.contains("set_color"))
         assertTrue(tools.contains("press"))
     }
+
+    @Test
+    fun `fase3 hatch cross curve erase_region dan undo batch`() = runTest {
+        val square = listOf(
+            com.example.domain.GridPoint(10f, 10f), com.example.domain.GridPoint(40f, 10f),
+            com.example.domain.GridPoint(40f, 40f), com.example.domain.GridPoint(10f, 40f)
+        )
+        val cross = com.example.composition.HatchRegion.generateCross(square, 45f, 2f)
+        val lines = com.example.composition.HatchRegion.generate(square, 45f, 2f)
+        assertTrue("cross=${cross.segments.size} lines=${lines.segments.size}",
+            cross.segments.size > lines.segments.size)
+        val curve = com.example.composition.HatchRegion.generateCurved(square, 0f, 3f, amplitude = 1f)
+        assertTrue(curve.segments.isNotEmpty())
+        assertTrue("curve harus multi-titik melengkung",
+            curve.segments.any { it.size > 2 })
+        assertTrue("titik curve tetap dalam kotak",
+            curve.segments.flatten().all { it.x in 9f..41f && it.y in 9f..41f })
+
+        var calibration = CalibrationMap(
+            canvas = NormalizedRect(0f, 0f, 1f, 1f), confirmedByUser = true,
+            pencil = NormalizedPoint(0.1f, 0.9f),
+            eraserButton = NormalizedPoint(0.2f, 0.9f),
+            undoButton = NormalizedPoint(0.9f, 0.1f)
+        )
+        var submitted: List<ValidatedStroke> = emptyList()
+        val taps = mutableListOf<String>()
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = calibration
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String): Result<String> {
+                taps += toolName
+                return Result.success("ok")
+            }
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String): Result<String> {
+                submitted = strokes
+                return Result.success("ok")
+            }
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        fun call(name: String, args: String) =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}"
+
+        val crossResp = engine.handleJsonRpc(call("hatch_region",
+            "{\"polygon\":[[10,10],[40,10],[40,40],[10,40]],\"angle_deg\":45,\"spacing\":2,\"mode\":\"cross\",\"region\":\"rambut\",\"targetValue\":0.9,\"reason\":\"gelap pekat cross\",\"dry_run\":true}"))!!
+        assertTrue("crossResp=$crossResp", crossResp.contains("cross"))
+        val curveResp = engine.handleJsonRpc(call("hatch_region",
+            "{\"polygon\":[[10,10],[40,10],[40,40],[10,40]],\"angle_deg\":0,\"spacing\":3,\"mode\":\"curve\",\"region\":\"jubah\",\"targetValue\":0.8,\"reason\":\"flow jubah melengkung\",\"dry_run\":true}"))!!
+        assertTrue("curveResp=$curveResp", curveResp.contains("curve"))
+        val badMode = engine.handleJsonRpc(call("hatch_region",
+            "{\"polygon\":[[10,10],[40,10],[40,40]],\"mode\":\"spiral\",\"region\":\"x\",\"reason\":\"mode salah\"}"))!!
+        assertTrue("badMode=$badMode", badMode.contains("tidak dikenal"))
+
+        // erase_region: penghapus dipilih, area diarsir-hapus, kembali ke pensil.
+        val erase = engine.handleJsonRpc(call("erase_region",
+            "{\"polygon\":[[10,10],[30,10],[30,30],[10,30]],\"spacing\":2,\"region\":\"coretan\",\"wait_until_done_ms\":1000}"))!!
+        assertTrue("erase=$erase", erase.contains("erase_region"))
+        assertTrue("taps=$taps", taps.contains("eraser"))
+        assertTrue("submitted hapus tidak kosong", submitted.isNotEmpty())
+        assertTrue("kembali ke pensil taps=$taps", taps.last() == "pencil")
+
+        // NEGATIVE penghapus belum terkalibrasi: not_calibrated, tidak mengetuk.
+        calibration = calibration.copy(eraserButton = null)
+        taps.clear()
+        val noEraser = engine.handleJsonRpc(call("erase_region",
+            "{\"polygon\":[[10,10],[30,10],[30,30],[10,30]]}"))!!
+        assertTrue("noEraser=$noEraser", noEraser.contains("not_calibrated"))
+        assertTrue("tidak boleh mengetuk apa pun", taps.isEmpty())
+
+        // undo batch count.
+        val undo = engine.handleJsonRpc(call("undo", "{\"count\":5}"))!!
+        assertTrue("undo=$undo", undo.contains("\\\"undone\\\":5"))
+        assertEquals(5, taps.count { it == "undo" })
+    }
 }

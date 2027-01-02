@@ -154,6 +154,83 @@ object HatchRegion {
         return result
     }
 
+    /**
+     * Cross-hatching: dua keluarga garis bersilangan (sudut utama +
+     * [crossAngleOffsetDeg], default tegak lurus 90). Batas garis dibagi
+     * rata ke dua keluarga; truncated dilaporkan jujur.
+     */
+    fun generateCross(
+        polygon: List<GridPoint>,
+        angleDeg: Float,
+        spacing: Float,
+        crossAngleOffsetDeg: Float = 90f,
+        maxLines: Int = MAX_LINES
+    ): Result {
+        val half = (maxLines / 2).coerceAtLeast(1)
+        val first = generate(polygon, angleDeg, spacing, half)
+        val second = generate(polygon, angleDeg + crossAngleOffsetDeg, spacing, maxLines - first.segments.size)
+        return Result(
+            segments = first.segments + second.segments,
+            spacingUsed = first.spacingUsed,
+            angleDegUsed = first.angleDegUsed,
+            truncated = first.truncated || second.truncated
+        )
+    }
+
+    /**
+     * Hatch melengkung mengikuti kontur/flow: tiap garis lurus dibengkokkan
+     * sinus searah normal dengan amplitudo [amplitude] grid, disampel tiap
+     * ~1.5 grid. Titik yang keluar poligon memutus garis (tidak digambar
+     * di luar area). Cocok untuk rambut/jubah agar tidak kaku lurus.
+     */
+    fun generateCurved(
+        polygon: List<GridPoint>,
+        angleDeg: Float,
+        spacing: Float,
+        amplitude: Float = 0.8f,
+        maxLines: Int = MAX_LINES
+    ): Result {
+        val base = generate(polygon, angleDeg, spacing, maxLines)
+        val amp = amplitude.coerceIn(0f, 3f)
+        if (amp == 0f) return base
+        val rad = Math.toRadians(base.angleDegUsed.toDouble())
+        val ux = cos(rad).toFloat(); val uy = sin(rad).toFloat()
+        val nx = -uy; val ny = ux
+        val curved = mutableListOf<List<GridPoint>>()
+        for (segment in base.segments) {
+            val a = segment.first(); val b = segment.last()
+            val length = kotlin.math.hypot(b.x - a.x, b.y - a.y)
+            val steps = (length / 1.5f).toInt().coerceIn(2, 40)
+            var run = mutableListOf<GridPoint>()
+            fun flush() {
+                if (run.size >= 2) curved += run
+                run = mutableListOf()
+            }
+            for (i in 0..steps) {
+                val t = i.toFloat() / steps
+                // Sinus nol di ujung, maksimum di tengah: ujung tetap di batas.
+                val bend = amp * sin(Math.PI.toFloat() * t)
+                val pt = GridPoint(
+                    (a.x + (b.x - a.x) * t + nx * bend).coerceIn(0f, 50f),
+                    (a.y + (b.y - a.y) * t + ny * bend).coerceIn(0f, 50f)
+                )
+                if (pointInPolygon(pt, polygon) || i == 0 || i == steps) {
+                    run += pt
+                } else {
+                    flush()
+                }
+            }
+            flush()
+            if (curved.size >= maxLines) break
+        }
+        return Result(
+            segments = curved.take(maxLines),
+            spacingUsed = base.spacingUsed,
+            angleDegUsed = base.angleDegUsed,
+            truncated = base.truncated || curved.size > maxLines
+        )
+    }
+
     /** Uji titik di dalam poligon (ray casting), untuk verifikasi/tes. */
     fun pointInPolygon(point: GridPoint, polygon: List<GridPoint>): Boolean {
         var inside = false

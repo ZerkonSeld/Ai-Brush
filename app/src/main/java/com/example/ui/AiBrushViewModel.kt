@@ -303,6 +303,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
                 "colorPanel" -> st.calibration.copy(colorPanel = clamped, confirmedByUser = false)
                 "blackColor" -> st.calibration.copy(blackColor = clamped, confirmedByUser = false)
                 "undoButton" -> st.calibration.copy(undoButton = clamped, confirmedByUser = false)
+                "eraserButton" -> st.calibration.copy(eraserButton = clamped, confirmedByUser = false)
                 "hexInput" -> st.calibration.copy(hexInput = clamped, confirmedByUser = false)
                 "colorIndicator" -> st.calibration.copy(colorIndicator = clamped, confirmedByUser = false)
                 else -> st.calibration
