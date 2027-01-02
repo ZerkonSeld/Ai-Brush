@@ -13,6 +13,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import com.example.domain.NormalizedPoint
 import com.example.domain.ValidatedStroke
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -786,10 +789,10 @@ class ExampleRobolectricTest {
                 chatStore.add(msg)
                 return msg
             }
-            override fun markUserMessagesReadByAgent(upToId: Int) {
+            override fun markUserMessagesReadByAgent(upToId: Int, agentName: String) {
                 for (i in chatStore.indices) {
-                    if (chatStore[i].sender == com.example.mcp.ChatSender.USER && chatStore[i].id <= upToId) {
-                        chatStore[i] = chatStore[i].copy(readByAgent = true)
+                    if (chatStore[i].sender == com.example.mcp.ChatSender.USER && chatStore[i].id <= upToId && agentName !in chatStore[i].readByAgents) {
+                        chatStore[i] = chatStore[i].copy(readByAgent = true, readByAgents = chatStore[i].readByAgents + agentName)
                     }
                 }
             }
@@ -873,6 +876,101 @@ class ExampleRobolectricTest {
         )
         assertTrue(!afterDisableDraw.getJSONObject("result").getBoolean("isError"))
         assertEquals(listOf(1, 1), submitted)
+    }
+
+    @Test
+    fun `chat queue persistent broadcast any agent reads and replies`() = runBlocking {
+        // Regresi: Kazaya kirim "hi" dari pill, pesan hilang (antrean hanya di memori)
+        // dan tidak jelas agent mana yang bisa menerimanya.
+        val store = mutableListOf<com.example.mcp.McpChatMessage>()
+        var nextId = 1
+        fun userMsg(text: String) = com.example.mcp.McpChatMessage(
+            id = nextId++, sender = com.example.mcp.ChatSender.USER, author = "Kamu", text = text
+        )
+        store.add(userMsg("hi"))
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = com.example.domain.CalibrationMap()
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String) =
+                Result.success("Tapped $toolName")
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String) =
+                Result.success("OK")
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+            override fun getChatMessages(sinceId: Int, limit: Int) =
+                store.filter { it.id > sinceId }.takeLast(limit)
+            override fun addAgentChatReply(agentName: String, message: String): com.example.mcp.McpChatMessage {
+                val msg = com.example.mcp.McpChatMessage(
+                    id = nextId++, sender = com.example.mcp.ChatSender.AGENT,
+                    author = agentName, text = message, readByAgent = true
+                )
+                store.add(msg); return msg
+            }
+            override fun markUserMessagesReadByAgent(upToId: Int, agentName: String) {
+                for (i in store.indices) {
+                    if (store[i].sender == com.example.mcp.ChatSender.USER && store[i].id <= upToId && agentName !in store[i].readByAgents) {
+                        store[i] = store[i].copy(readByAgent = true, readByAgents = store[i].readByAgents + agentName)
+                    }
+                }
+            }
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        suspend fun call(id: Int, name: String, argsJson: String): org.json.JSONObject {
+            val resp = org.json.JSONObject(
+                engine.handleJsonRpc(
+                    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$argsJson}}"
+                )!!
+            )
+            val result = resp.getJSONObject("result")
+            assertTrue("$name tidak boleh error: $result", !result.getBoolean("isError"))
+            return org.json.JSONObject(result.getJSONArray("content").getJSONObject(0).getString("text"))
+        }
+
+        // Agent pertama membaca "hi"
+        val first = call(1, "get_chat_messages", "{\"agent_name\":\"Goku\"}")
+        assertEquals("hi", first.getString("latestUserMessage"))
+        assertEquals(1, first.getInt("unreadUserCount"))
+
+        // Broadcast: agent KEDUA tetap menerima pesan yang sama, belum dibaca olehnya
+        val second = call(2, "get_chat_messages", "{\"agent_name\":\"Chun-Li\"}")
+        assertEquals("hi", second.getString("latestUserMessage"))
+        assertEquals("pesan tidak boleh hilang untuk agent lain", 1, second.getInt("unreadUserCount"))
+        val readers = second.getJSONArray("messages").getJSONObject(0).getJSONArray("readByAgents")
+        assertEquals(2, readers.length())
+
+        // Balasan lewat alias reply_chat_message tampil di antrean pill
+        val reply = call(3, "reply_chat_message", "{\"agent_name\":\"Goku\",\"message\":\"hi juga, Kazaya\"}")
+        assertTrue(reply.getBoolean("delivered"))
+        assertEquals("hi juga, Kazaya", store.last().text)
+
+        // Long-poll: menunggu pesan berikutnya yang datang belakangan
+        val waiter = async {
+            call(4, "get_chat_messages", "{\"agent_name\":\"Goku\",\"since_id\":${store.last().id},\"wait_ms\":5000}")
+        }
+        delay(300)
+        store.add(userMsg("gambar kucing"))
+        val waited = waiter.await()
+        assertEquals("gambar kucing", waited.getString("latestUserMessage"))
+
+        // Persistensi: encode -> decode mempertahankan pesan + pembaca (survive restart)
+        val restored = com.example.mcp.ChatMessageStore.decode(
+            com.example.mcp.ChatMessageStore.encode(store)
+        )
+        assertEquals(store.map { it.id }, restored.map { it.id })
+        assertEquals("hi", restored.first().text)
+        assertTrue(restored.first().readByAgents.containsAll(listOf("Goku", "Chun-Li")))
+        // File store round-trip
+        val tmp = java.io.File.createTempFile("chat-queue", ".json")
+        try {
+            com.example.mcp.ChatMessageStore.save(tmp, store)
+            assertEquals(store.size, com.example.mcp.ChatMessageStore.load(tmp).size)
+        } finally {
+            tmp.delete()
+        }
     }
 
     @Test

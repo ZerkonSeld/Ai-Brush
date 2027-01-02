@@ -162,7 +162,7 @@ class McpBridgeEngine(
 
             "get_chat_messages" -> handleGetChatMessages(args)
 
-            "send_chat_reply" -> handleSendChatReply(args)
+            "send_chat_reply", "reply_chat_message" -> handleSendChatReply(args)
 
             "list_active_plan" -> {
                 val plan = host.getActivePlan()
@@ -376,20 +376,42 @@ class McpBridgeEngine(
         }
     }
 
-    private fun handleGetChatMessages(args: JSONObject): JSONObject {
+    private suspend fun handleGetChatMessages(args: JSONObject): JSONObject {
         val sinceId = args.optInt("since_id", 0).coerceAtLeast(0)
         val limit = args.optInt("limit", 20).coerceIn(1, 50)
         val markRead = args.optBoolean("mark_read", true)
-        val messages = host.getChatMessages(sinceId = sinceId, limit = limit)
-        val unreadUser = messages.filter { it.sender == ChatSender.USER && !it.readByAgent }
+        val agentName = args.optString("agent_name", "agent").trim().ifBlank { "agent" }.take(32)
+        val waitMs = args.optLong("wait_ms", 0L).coerceIn(0L, 25_000L)
+
+        fun unreadForMe(msgs: List<McpChatMessage>) = msgs.filter {
+            it.sender == ChatSender.USER && agentName !in it.readByAgents
+        }
+
+        var messages = host.getChatMessages(sinceId = sinceId, limit = limit)
+        // Long-poll: agent bisa benar-benar MENUNGGU pesan pengguna berikutnya,
+        // bukan hanya membaca yang kebetulan sudah ada saat ia memanggil.
+        if (waitMs > 0 && unreadForMe(messages).isEmpty()) {
+            val deadline = System.currentTimeMillis() + waitMs
+            while (System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(400)
+                messages = host.getChatMessages(sinceId = sinceId, limit = limit)
+                if (unreadForMe(messages).isNotEmpty()) break
+            }
+        }
+        val unreadUser = unreadForMe(messages)
         if (markRead) {
             val maxUserId = messages.filter { it.sender == ChatSender.USER }.maxOfOrNull { it.id }
             if (maxUserId != null) {
-                host.markUserMessagesReadByAgent(maxUserId)
+                host.markUserMessagesReadByAgent(maxUserId, agentName)
             }
         }
         val arr = JSONArray()
         for (m in messages) {
+            val readers = if (markRead && m.sender == ChatSender.USER && agentName !in m.readByAgents) {
+                m.readByAgents + agentName
+            } else {
+                m.readByAgents
+            }
             arr.put(
                 JSONObject()
                     .put("id", m.id)
@@ -397,14 +419,17 @@ class McpBridgeEngine(
                     .put("author", m.author)
                     .put("text", m.text)
                     .put("timestampMs", m.timestampMs)
-                    .put("readByAgent", m.readByAgent || (markRead && m.sender == ChatSender.USER))
+                    .put("readByAgent", readers.isNotEmpty())
+                    .put("readByAgents", JSONArray(readers))
             )
         }
         val payload = JSONObject()
             .put("messages", arr)
             .put("count", messages.size)
             .put("unreadUserCount", unreadUser.size)
+            .put("agentName", agentName)
             .put("latestUserMessage", messages.lastOrNull { it.sender == ChatSender.USER }?.text ?: JSONObject.NULL)
+            .put("note", "Broadcast: pesan tidak dihapus saat dibaca; agent lain tetap bisa membacanya dengan since_id.")
         return textToolResult(payload.toString(2), isError = false)
     }
 

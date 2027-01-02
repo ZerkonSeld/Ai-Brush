@@ -91,6 +91,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
     val embeddedTailscaleState = embeddedTailscale.state
 
     init {
+        ExecutionBus.initChatPersistence(application)
         val savedFunnel = prefs.loadMcpFunnelConfig()
         ExecutionBus.syncCalibration(_uiState.value.calibration)
         ExecutionBus.syncFunnelConfig(savedFunnel)

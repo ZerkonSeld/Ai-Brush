@@ -11,6 +11,7 @@ import com.example.domain.mergedWithScan
 import com.example.domain.overlayDrawBlockReason
 import com.example.domain.ValidatedStroke
 import com.example.mcp.CapturedFrame
+import com.example.mcp.ChatMessageStore
 import com.example.mcp.ChatSender
 import com.example.mcp.LocalMcpServer
 import com.example.mcp.McpBridgeEngine
@@ -63,6 +64,41 @@ object ExecutionBus {
     val chatMessages: StateFlow<List<McpChatMessage>> = _chatMessages.asStateFlow()
 
     private val _unreadAgentReplyCount = MutableStateFlow(0)
+
+    @Volatile
+    private var chatStoreFile: java.io.File? = null
+
+    @Volatile
+    private var chatPersistenceLoaded = false
+
+    /**
+     * Muat antrean chat persisten dari disk (sekali). Dipanggil saat aplikasi
+     * atau Accessibility Service hidup, supaya pesan pengguna tidak hilang
+     * karena crash/update/proses dibunuh sebelum agent sempat membaca.
+     */
+    fun initChatPersistence(context: android.content.Context) {
+        val file = java.io.File(context.filesDir, "chat_queue.json")
+        synchronized(chatLock) {
+            chatStoreFile = file
+            if (chatPersistenceLoaded) return
+            chatPersistenceLoaded = true
+            val stored = ChatMessageStore.load(file)
+            if (stored.isNotEmpty()) {
+                val merged = (stored + _chatMessages.value)
+                    .distinctBy { it.id }
+                    .sortedBy { it.id }
+                    .takeLast(MAX_CHAT_MESSAGES)
+                _chatMessages.value = merged
+                val maxId = merged.maxOfOrNull { it.id } ?: 0
+                if (nextChatId.get() <= maxId) nextChatId.set(maxId + 1)
+            }
+        }
+        activeService?.updateFloatingBrushChat(_chatMessages.value, _unreadAgentReplyCount.value)
+    }
+
+    private fun persistChatLocked() {
+        chatStoreFile?.let { ChatMessageStore.save(it, _chatMessages.value) }
+    }
     val unreadAgentReplyCount: StateFlow<Int> = _unreadAgentReplyCount.asStateFlow()
 
     @Volatile
@@ -181,11 +217,12 @@ object ExecutionBus {
         override fun addAgentChatReply(agentName: String, message: String): McpChatMessage? =
             postAgentChatReply(agentName, message)
 
-        override fun markUserMessagesReadByAgent(upToId: Int) =
-            this@ExecutionBus.markUserMessagesReadByAgent(upToId)
+        override fun markUserMessagesReadByAgent(upToId: Int, agentName: String) =
+            this@ExecutionBus.markUserMessagesReadByAgent(upToId, agentName)
     }
 
     fun attachService(service: AiBrushAccessibilityService) {
+        initChatPersistence(service)
         activeService = service
         _serviceConnected.value = true
         if (_floatingBrushEnabled.value) {
@@ -225,6 +262,7 @@ object ExecutionBus {
         )
         synchronized(chatLock) {
             _chatMessages.value = (_chatMessages.value + msg).takeLast(MAX_CHAT_MESSAGES)
+            persistChatLocked()
         }
         activeService?.updateFloatingBrushChat(_chatMessages.value, _unreadAgentReplyCount.value)
         return msg
@@ -244,6 +282,7 @@ object ExecutionBus {
         synchronized(chatLock) {
             _chatMessages.value = (_chatMessages.value + msg).takeLast(MAX_CHAT_MESSAGES)
             _unreadAgentReplyCount.value = _unreadAgentReplyCount.value + 1
+            persistChatLocked()
         }
         activeService?.updateFloatingBrushChat(_chatMessages.value, _unreadAgentReplyCount.value)
         return msg
@@ -256,15 +295,19 @@ object ExecutionBus {
             .takeLast(cap)
     }
 
-    fun markUserMessagesReadByAgent(upToId: Int) {
+    fun markUserMessagesReadByAgent(upToId: Int, agentName: String = "agent") {
+        val reader = agentName.trim().ifBlank { "agent" }.take(32)
         synchronized(chatLock) {
             _chatMessages.value = _chatMessages.value.map { msg ->
-                if (msg.sender == ChatSender.USER && msg.id <= upToId && !msg.readByAgent) {
-                    msg.copy(readByAgent = true)
+                if (msg.sender == ChatSender.USER && msg.id <= upToId && reader !in msg.readByAgents) {
+                    // Broadcast: catat pembaca, JANGAN hapus pesan — agent lain
+                    // yang terhubung lewat funnel tetap harus bisa membacanya.
+                    msg.copy(readByAgent = true, readByAgents = msg.readByAgents + reader)
                 } else {
                     msg
                 }
             }
+            persistChatLocked()
         }
     }
 
@@ -277,6 +320,7 @@ object ExecutionBus {
         synchronized(chatLock) {
             _chatMessages.value = emptyList()
             _unreadAgentReplyCount.value = 0
+            persistChatLocked()
         }
         activeService?.updateFloatingBrushChat(emptyList(), 0)
     }

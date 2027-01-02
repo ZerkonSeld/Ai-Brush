@@ -161,7 +161,10 @@ data class McpChatMessage(
     val author: String,
     val text: String,
     val timestampMs: Long = System.currentTimeMillis(),
-    val readByAgent: Boolean = false
+    /** Sudah dibaca minimal satu agent (broadcast: pesan tetap tersimpan untuk agent lain). */
+    val readByAgent: Boolean = false,
+    /** Nama agent-agent yang sudah membaca pesan ini. */
+    val readByAgents: List<String> = emptyList()
 )
 
 /** Kontrak penghubung antara server MCP dan runtime AI Brush. */
@@ -181,7 +184,7 @@ interface McpHostBridge {
     fun stopDrawing(): String
     fun getChatMessages(sinceId: Int = 0, limit: Int = 20): List<McpChatMessage> = emptyList()
     fun addAgentChatReply(agentName: String, message: String): McpChatMessage? = null
-    fun markUserMessagesReadByAgent(upToId: Int) {}
+    fun markUserMessagesReadByAgent(upToId: Int, agentName: String = "agent") {}
 }
 
 /** Definisi tool MCP resmi (JSON Schema) untuk host Vision AI eksternal. */
@@ -316,7 +319,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "get_chat_messages",
-                    description = "Membaca pesan/perintah gambar terbaru yang diketik pengguna di composer chat pill floating brush (untuk Muse dan agent MCP lain).",
+                    description = "Membaca antrean pesan persisten dari composer chat pill floating brush. Broadcast: agent mana pun yang terhubung lewat MCP/funnel dengan token sah bisa membaca; pesan tidak dihapus saat dibaca satu agent, gunakan since_id untuk mengejar pesan yang belum dilihat. wait_ms>0 menunggu (long-poll) sampai ada pesan pengguna baru yang belum dibaca agent_name ini.",
                     properties = JSONObject()
                         .put(
                             "since_id",
@@ -334,9 +337,41 @@ object McpToolDefinitions {
                             "mark_read",
                             JSONObject()
                                 .put("type", "boolean")
-                                .put("description", "Tandai pesan pengguna sudah dibaca agent (default true).")
+                                .put("description", "Catat agent_name ini sudah membaca (default true). Pesan tetap tersimpan untuk agent lain.")
+                        )
+                        .put(
+                            "agent_name",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Nama agent pembaca (opsional, default 'agent'); dipakai untuk status belum-dibaca per agent.")
+                        )
+                        .put(
+                            "wait_ms",
+                            JSONObject()
+                                .put("type", "integer")
+                                .put("description", "Long-poll: tunggu sampai sekian ms (maks 25000) untuk pesan pengguna baru yang belum dibaca agent ini. Default 0 = langsung kembali.")
                         ),
                     required = emptyList()
+                )
+            )
+            put(
+                tool(
+                    name = "reply_chat_message",
+                    description = "Membalas pesan pengguna; balasan tampil di composer pill floating brush. Sama dengan send_chat_reply.",
+                    properties = JSONObject()
+                        .put(
+                            "message",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Isi balasan teks singkat yang jelas untuk pengguna.")
+                        )
+                        .put(
+                            "agent_name",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "Nama agent pengirim (opsional, default 'Muse').")
+                        ),
+                    required = listOf("message")
                 )
             )
             put(
