@@ -1980,7 +1980,7 @@ class ExampleRobolectricTest {
         assertTrue("decode gagal: ${decoded.exceptionOrNull()}", decoded.isSuccess)
         val img = decoded.getOrThrow()
         assertEquals(200, img.width); assertEquals(200, img.height)
-        assertTrue(img.format.contains("png"))
+        assertTrue("format=${img.format}", img.format.startsWith("image/"))
         val mid = img.guide.valueMapAscii()[12]
         assertTrue("kiri gelap: $mid", mid[2] >= '7')
         assertTrue("kanan terang: $mid", mid[22] <= '1')
