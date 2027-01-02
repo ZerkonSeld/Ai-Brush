@@ -490,7 +490,7 @@ class ExampleRobolectricTest {
             // GET /health terbuka tanpa membocorkan token
             val health = sendRaw("GET", "/health", emptyList(), "")
             assertTrue("Health harus 200 OK, dapat: $health", health.startsWith("HTTP/1.1 200"))
-            assertTrue(health.contains("\\\"authRequired\\\":true"))
+            assertTrue(health.contains("\"authRequired\":true"))
             assertTrue(!health.contains(token))
 
             // POST tanpa token -> 401
