@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Looper
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Display
@@ -55,6 +56,15 @@ class AiBrushAccessibilityService : AccessibilityService() {
     private var pillLabel: TextView? = null
     private var pillPauseBtn: Button? = null
     private var floatingBrush: FloatingBrushOverlay? = null
+
+    /**
+     * MCP draw_strokes berjalan di thread IO server; menyentuh View overlay
+     * dari sana melempar CalledFromWrongThreadException dan membunuh proses.
+     * Semua sentuhan View WAJIB lewat sini.
+     */
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else scope.launch { block() }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -297,8 +307,7 @@ class AiBrushAccessibilityService : AccessibilityService() {
         executionJob?.cancel()
         paused = false
         stopped = false
-        floatingBrush?.setExpanded(false)
-        showPill()
+        runOnMain { floatingBrush?.setExpanded(false); showPill() }
 
         executionJob = scope.launch {
             val metrics = getRealDisplayMetrics()
@@ -505,7 +514,7 @@ class AiBrushAccessibilityService : AccessibilityService() {
                 statusMessage = if (paused) "Dijeda" else "Melanjutkan ${cur.phase.displayName}"
             )
         )
-        pillPauseBtn?.text = if (paused) "Lanjut" else "Jeda"
+        runOnMain { pillPauseBtn?.text = if (paused) "Lanjut" else "Jeda" }
     }
 
     fun stopExecution() {
@@ -579,6 +588,7 @@ class AiBrushAccessibilityService : AccessibilityService() {
     }
 
     private fun showPill() {
+        if (Looper.myLooper() != Looper.getMainLooper()) { runOnMain { showPill() }; return }
         if (pillView != null) return
 
         val wm = windowManager ?: return
@@ -647,12 +657,16 @@ class AiBrushAccessibilityService : AccessibilityService() {
     }
 
     private fun updatePill(stage: String, done: Int, total: Int, isPaused: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnMain { updatePill(stage, done, total, isPaused) }; return
+        }
         val pct = if (total <= 0) 0 else ((done * 100f) / total).toInt().coerceIn(0, 100)
         pillLabel?.text = "$stage · $pct%"
         pillPauseBtn?.text = if (isPaused) "Lanjut" else "Jeda"
     }
 
     private fun removePill() {
+        if (Looper.myLooper() != Looper.getMainLooper()) { runOnMain { removePill() }; return }
         val view = pillView ?: return
         try {
             windowManager?.removeView(view)
