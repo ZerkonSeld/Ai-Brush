@@ -16,11 +16,11 @@ import kotlin.math.sin
  * sel, lalu agent sendiri yang memutuskan stroke-nya mengikuti peta itu.
  *
  * Format yang mudah dibaca agent (grid gambar 0..50, sama dengan draw_strokes):
- * - valueMapAscii: 280 baris x 280 kolom (pembacaan pixel 280x280), digit 0..9 = target kegelapan sel
+ * - valueMapAscii: 560 baris x 560 kolom (pembacaan pixel 560x560), digit 0..9 = target kegelapan sel
  *   (0 = biarkan putih, 9 = hitam pekat). Sel (kolom c, baris r) menutupi
- *   grid x c*(50/280)..(c+1)*(50/280), y sama. Ringkasan kasar
+ *   grid x c*(50/560)..(c+1)*(50/560), y sama. Ringkasan kasar
  *   valueMapAsciiCoarse100/50/25 disertakan agar agent tetap mudah membaca;
- *   trace internal memakai 280x280 penuh.
+ *   trace internal memakai 560x560 penuh.
  * - flowMapAscii: karakter arah arsir per sel: '-' mendatar, '|' tegak,
  *   '/' naik, '\\' turun, '.' area terang (jangan diarsir).
  * - regions: kotak makro 10x10 grid terklasifikasi dark / mid / keepWhite
@@ -31,9 +31,9 @@ data class TemplateGuide(
     val createdAtMs: Long,
     /** Kegelapan target 50x50 (0 putih .. 1 hitam), sumber error simulate/draw. */
     val target50: FloatArray,
-    /** Kegelapan per sel panduan 280x280 (pembacaan pixel 280x280). */
+    /** Kegelapan per sel panduan 560x560 (pembacaan pixel 560x560). */
     val cellValue: FloatArray,
-    /** Arah arsir per sel panduan 280x280 dalam derajat (tangen kontur). */
+    /** Arah arsir per sel panduan 560x560 dalam derajat (tangen kontur). */
     val cellFlowDeg: FloatArray,
     /** Rasio lebar/tinggi gambar sumber asli (1 = persegi / tidak diketahui). */
     val sourceAspect: Float = 1f
@@ -70,6 +70,18 @@ data class TemplateGuide(
     fun valueMapAsciiCoarse25(): List<String> = valueMapAsciiCoarse(25)
     fun valueMapAsciiCoarse50(): List<String> = valueMapAsciiCoarse(50)
     fun valueMapAsciiCoarse100(): List<String> = valueMapAsciiCoarse(100)
+
+    /** Flow ringkasan 100x100 untuk agent (internal tetap 560x560). */
+    fun flowMapAsciiCoarse100(): List<String> = (0 until 100).map { r ->
+        buildString(100) {
+            val cy = (r * CELLS / 100 + CELLS / 200).coerceIn(0, CELLS - 1)
+            for (c in 0 until 100) {
+                val cx = (c * CELLS / 100 + CELLS / 200).coerceIn(0, CELLS - 1)
+                val v = cellValue[cy * CELLS + cx]
+                append(if (v < KEEP_WHITE_BELOW) '.' else flowChar(cellFlowDeg[cy * CELLS + cx]))
+            }
+        }
+    }
 
     fun flowMapAscii(): List<String> = (0 until CELLS).map { r ->
         buildString(CELLS) {
@@ -134,10 +146,11 @@ data class TemplateGuide(
             .put("valueMapAsciiCoarse25", JSONArray(valueMapAsciiCoarse25()))
             .put("valueMapAsciiCoarse50", JSONArray(valueMapAsciiCoarse50()))
             .put("valueMapAsciiCoarse100", JSONArray(valueMapAsciiCoarse100()))
-            .put("resolutionNote", "Pembacaan pixel 280x280 untuk trace internal (detail wajah/garis tipis dipertahankan). Baca valueMapAsciiCoarse100/50/25 untuk gambaran cepat; valueMapAscii 280x280 untuk detail penuh. Batas jujur: detail tidak bisa melebihi gambar sumber.")
-            .put("valueMapAscii", JSONArray(valueMapAscii()))
-            .put("valueLegend", "digit 0..9 per sel 280x280: 0=biarkan putih, 9=hitam pekat. Sel kolom c baris r menutupi grid x c*(50/280)..(c+1)*(50/280), y sama. valueMapAsciiCoarse100/50/25 = ringkasan kasar bila perlu cepat.")
-            .put("flowMapAscii", JSONArray(flowMapAscii()))
+            .put("resolutionNote", "Pembacaan pixel 560x560 untuk trace internal (detail wajah/garis tipis dipertahankan). Baca valueMapAsciiCoarse100/50/25 untuk gambaran cepat; detail penuh 560x560 dipakai trace internal. Batas jujur: detail tidak bisa melebihi gambar sumber.")
+            .put("valueMapAscii", JSONArray(valueMapAsciiCoarse100()))
+            .put("valueMapAsciiNote", "Ringkasan 100x100 untuk dibaca agent; trace internal memakai pembacaan pixel 560x560 penuh.")
+            .put("valueLegend", "digit 0..9 per sel ringkasan 100x100 dari internal 560x560: 0=biarkan putih, 9=hitam pekat. Sel kolom c baris r menutupi grid x c*(50/560)..(c+1)*(50/560), y sama. valueMapAsciiCoarse100/50/25 = ringkasan kasar bila perlu cepat.")
+            .put("flowMapAscii", JSONArray(flowMapAsciiCoarse100()))
             .put("flowLegend", "arah arsir per sel: '-' mendatar, '|' tegak, '/' naik, '\\' turun, '.' area terang jangan diarsir.")
             .put("regions", JSONArray(regs))
             .put("darkRegions", JSONArray(regs.filter { it.optString("kind") == "dark" }.map { it.optString("id") }))
@@ -161,8 +174,18 @@ data class TemplateGuide(
         .put("name", name)
         .put("createdAtMs", createdAtMs)
         .put("target50", JSONArray(target50.map { (it * 1000).roundToInt() / 1000.0 }))
-        .put("cellValue", JSONArray(cellValue.map { (it * 1000).roundToInt() / 1000.0 }))
-        .put("cellFlowDeg", JSONArray(cellFlowDeg.map { it.roundToInt() }))
+        // Format ringkas 560x560: digit kegelapan + ember arah 0..7 per sel,
+        // agar file persist tidak membengkak jutaan angka JSON.
+        .put("cellValueDigits", buildString(cellValue.size) {
+            for (v in cellValue) append('0' + (v.coerceIn(0f, 1f) * 9f).roundToInt().coerceIn(0, 9))
+        })
+        .put("cellFlowBuckets", buildString(cellFlowDeg.size) {
+            for (f in cellFlowDeg) {
+                val a = ((f % 180f) + 180f) % 180f
+                append('0' + (a / 22.5f).toInt().coerceIn(0, 7))
+            }
+        })
+        .put("cells", CELLS)
         .put("sourceAspect", sourceAspect.toDouble())
         .toString()
 
@@ -206,7 +229,7 @@ data class TemplateGuide(
     }
 
     companion object {
-        const val CELLS = 280
+        const val CELLS = 560
         const val KEEP_WHITE_BELOW = 0.08f
 
         fun flowChar(deg: Float): Char {
@@ -269,7 +292,7 @@ data class TemplateGuide(
             fun floats(key: String, n: Int): FloatArray {
                 val arr = o.getJSONArray(key)
                 if (arr.length() == n) return FloatArray(n) { arr.getDouble(it).toFloat() }
-                // Migrasi panduan lama 25x25 / 50x50 / 100x100 -> 280x280
+                // Migrasi panduan lama 25x25 / 50x50 / 100x100 -> 560x560
                 // (upsample blok), template tersimpan tidak hilang saat update.
                 val src = kotlin.math.sqrt(arr.length().toDouble()).toInt()
                 val dst = kotlin.math.sqrt(n.toDouble()).toInt()
@@ -279,12 +302,20 @@ data class TemplateGuide(
                     arr.getDouble((r * src / dst) * src + (c * src / dst)).toFloat()
                 }
             }
+            val digits = o.optString("cellValueDigits", "")
+            val buckets = o.optString("cellFlowBuckets", "")
+            val cellValue = if (digits.length == CELLS * CELLS) {
+                FloatArray(CELLS * CELLS) { (digits[it] - '0').coerceIn(0, 9) / 9f }
+            } else floats("cellValue", CELLS * CELLS)
+            val cellFlow = if (buckets.length == CELLS * CELLS) {
+                FloatArray(CELLS * CELLS) { (buckets[it] - '0').coerceIn(0, 7) * 22.5f + 11.25f }
+            } else floats("cellFlowDeg", CELLS * CELLS)
             TemplateGuide(
                 name = o.optString("name", "Template acuan"),
                 createdAtMs = o.optLong("createdAtMs", 0L),
                 target50 = floats("target50", 2500),
-                cellValue = floats("cellValue", CELLS * CELLS),
-                cellFlowDeg = floats("cellFlowDeg", CELLS * CELLS),
+                cellValue = cellValue,
+                cellFlowDeg = cellFlow,
                 sourceAspect = o.optDouble("sourceAspect", 1.0).toFloat().coerceIn(0.1f, 10f)
             )
         } catch (_: Exception) {

@@ -11,7 +11,7 @@ import kotlin.math.sin
 /**
  * Trace arsiran bertingkat dari panduan template gambar acuan.
  *
- * Bukan jiplakan garis gambar asli: aplikasi membaca value map 280x280 +
+ * Bukan jiplakan garis gambar asli: aplikasi membaca value map 560x560 +
  * flow arsir per sel dari [TemplateGuide], mengarsir global per tingkat kegelapan + ember arah flow —
  * gelap rapat, terang renggang, semua tingkat terwakili,
  * area keepWhite (value < [MIN_VALUE]) kosong sama sekali. Arah garis
@@ -132,7 +132,7 @@ object TemplateTrace {
             // Kontur dulu, digabung jadi garis panjang dan dibatasi sepertiga
             // cap agar tidak memakan jatah arsiran semua tingkat.
             val rawContour = contourCommands(guide, bounds, widthGrid)
-            // 280x280 bisa menghasilkan puluhan ribu segmen kontur: contoh
+            // 560x560 bisa menghasilkan puluhan ribu segmen kontur: contoh
             // merata sebelum merge agar tidak O(n^2) meledak di HP.
             val sampledContour = if (rawContour.size <= 6000) rawContour
                 else rawContour.filterIndexed { i, _ -> i % (rawContour.size / 6000 + 1) == 0 }
