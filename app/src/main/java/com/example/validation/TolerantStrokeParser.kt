@@ -45,6 +45,7 @@ object TolerantStrokeParser {
             val topReason = root.optString("reason").trim().ifBlank { null }
             val topTarget = optNullableFloat(root, "targetValue", "target_value")
             val topDir = optNullableFloat(root, "directionDeg", "direction_deg", "direction", "angle")
+            val topSmoothing = if (root.has("smoothing") && !root.isNull("smoothing")) root.optBoolean("smoothing", true) else null
 
             val strokesArray = root.optJSONArray("strokes") ?: JSONArray()
             val strokes = mutableListOf<RawStrokeCommand>()
@@ -61,7 +62,8 @@ object TolerantStrokeParser {
                         reason = obj.optString("reason").trim().ifBlank { topReason },
                         internalOnly = obj.optBoolean("internalOnly", obj.optBoolean("internal_only", false)),
                         widthGrid = optNullableFloat(obj, "widthGrid", "width", "size") ?: 0.55f,
-                        pressure = optNullableFloat(obj, "pressure", "opacity") ?: 0.8f
+                        pressure = optNullableFloat(obj, "pressure", "opacity") ?: 0.8f,
+                        smoothing = if (obj.has("smoothing") && !obj.isNull("smoothing")) obj.optBoolean("smoothing", true) else topSmoothing
                     )
                 )
             }

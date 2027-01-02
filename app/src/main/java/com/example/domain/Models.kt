@@ -86,7 +86,9 @@ data class RawStrokeCommand(
     val reason: String?,
     val internalOnly: Boolean = false,
     val widthGrid: Float = 0.55f,
-    val pressure: Float = 0.8f
+    val pressure: Float = 0.8f,
+    /** false = pertahankan titik apa adanya (zigzag tajam/short stroke tidak dimuluskan). null = default smoothing. */
+    val smoothing: Boolean? = null
 )
 
 /** Stroke yang sudah lolos validasi ketat pada grid 50x50. */

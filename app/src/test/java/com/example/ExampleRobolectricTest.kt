@@ -838,7 +838,7 @@ class ExampleRobolectricTest {
         assertEquals(1, rejected0.getInt("index"))
         assertTrue(
             "Alasan penolakan wajib jelas, aktual=$errText",
-            rejected0.getString("reason").contains("region aktif")
+            rejected0.getString("reason").contains("region gambar aktif")
         )
         assertEquals("Hanya stroke valid yang dieksekusi", listOf(1), submitted)
 
@@ -1402,7 +1402,7 @@ class ExampleRobolectricTest {
         // undo: 3 ketuk ke marker undo.
         taps.clear()
         val undoResp = engine.handleJsonRpc(call("undo", "{\"count\":3}"))!!
-        assertTrue("undoResp=$undoResp", undoResp.contains("\"undone\":3"))
+        assertTrue("undoResp=$undoResp", undoResp.contains("\"undone\": 3"))
         assertEquals("taps=$taps undoResp=$undoResp", 3, taps.count { it.second == "undo" })
 
         // NEGATIVE marker null: jujur menolak, tidak menebak koordinat, tidak mengetuk.
@@ -1428,11 +1428,11 @@ class ExampleRobolectricTest {
             }
         }
         val batchResp = engine.handleJsonRpc(call("draw_strokes", "{\"strokes\":[$strokesJson]}"))!!
-        assertTrue("batchResp=$batchResp", batchResp.contains("\"submitted\":50"))
-        assertTrue("batchResp=$batchResp", batchResp.contains("\"accepted\":36"))
-        assertTrue("batchResp=$batchResp", batchResp.contains("\"rejectedCount\":14"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("\"submitted\": 50"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("\"accepted\": 36"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("\"rejectedCount\": 14"))
         assertTrue("batchResp=$batchResp", batchResp.contains("rejectedStrokes"))
-        assertTrue("batchResp=$batchResp", batchResp.contains("\"index\":49"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("\"index\": 49"))
         assertTrue("batchResp=$batchResp", batchResp.contains("validator"))
         assertEquals("batchResp=$batchResp", 36, submitted.size)
 
@@ -1443,5 +1443,63 @@ class ExampleRobolectricTest {
         assertTrue("list=$list", list.contains("trace_template"))
         assertTrue(list.contains("set_brush"))
         assertTrue(list.contains("rejectedStrokes"))
+    }
+
+    @Test
+    fun `fase1 smoothing false stroke pendek koordinat desimal dan status tunggu`() = runTest {
+        var submitted: List<ValidatedStroke> = emptyList()
+        var running = true
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = CalibrationMap(
+                canvas = NormalizedRect(0f, 0f, 0.8f, 1f), confirmedByUser = true
+            )
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus(
+                isRunning = running, completedStrokes = if (running) 1 else 3, totalStrokes = 3,
+                statusMessage = if (running) "Menggambar" else "Selesai"
+            )
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String) = Result.success("ok")
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String): Result<String> {
+                submitted = strokes; running = false
+                return Result.success("ok")
+            }
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        fun call(name: String, args: String) =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}"
+
+        // Zigzag tajam + stroke pendek dengan smoothing:false dan koordinat
+        // desimal 0..1: titik harus dipertahankan apa adanya (x*50).
+        val zigzag = "{\"coordinate_space\":\"normalized\",\"smoothing\":false,\"strokes\":[" +
+            "{\"region\":\"zigzag\",\"targetValue\":0.9,\"directionDeg\":45,\"reason\":\"sudut tajam disengaja\",\"points\":[[0.2,0.2],[0.3,0.4],[0.4,0.2],[0.5,0.4],[0.6,0.2]]}," +
+            "{\"region\":\"detail-mata\",\"targetValue\":0.9,\"directionDeg\":0,\"reason\":\"garis pendek detail\",\"points\":[[0.5,0.5],[0.508,0.5]]}]}"
+        val resp = engine.handleJsonRpc(call("draw_strokes", zigzag))!!
+        assertTrue("resp=$resp", resp.contains("\"accepted\": 2"))
+        assertEquals(5, submitted[0].points.size)
+        assertEquals(10f, submitted[0].points[0].x, 0.01f)
+        assertEquals(15f, submitted[0].points[1].x, 0.01f)
+        assertEquals(20f, submitted[0].points[1].y, 0.01f)
+        assertEquals("stroke pendek dipertahankan", 2, submitted[1].points.size)
+
+        // grid1000 halus tetap didukung, grid50 lama tidak rusak.
+        val fine = engine.handleJsonRpc(call("draw_strokes",
+            "{\"coordinate_space\":\"grid1000\",\"strokes\":[{\"region\":\"halus\",\"targetValue\":0.8,\"directionDeg\":90,\"reason\":\"grid halus\",\"points\":[[500,100],[500,900]]}]}"))!!
+        assertTrue("fine=$fine", fine.contains("\"accepted\": 1"))
+        assertEquals(25f, submitted[0].points[0].x, 0.6f)
+
+        // get_execution_status mode tunggu: sudah idle -> finishedWithinWait.
+        val status = engine.handleJsonRpc(call("get_execution_status", "{\"wait_ms\":5000}"))!!
+        assertTrue("status=$status", status.contains("finishedWithinWait"))
+        assertTrue("status=$status", status.contains("\"idle\": true"))
+
+        // NEGATIVE ruang koordinat tidak dikenal ditolak jelas.
+        val bad = engine.handleJsonRpc(call("draw_strokes",
+            "{\"coordinate_space\":\"pixel-acak\",\"strokes\":[{\"region\":\"x\",\"targetValue\":0.8,\"directionDeg\":90,\"reason\":\"salah ruang\",\"points\":[[1,1],[2,2]]}]}"))!!
+        assertTrue("bad=$bad", bad.contains("coordinate_space"))
     }
 }

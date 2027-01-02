@@ -34,7 +34,9 @@ object StrokeValidator {
 
     const val GRID_SIZE = 50f
     const val MAX_REPAIR_ATTEMPTS = 2
-    const val MIN_STROKE_LENGTH = 0.8f
+    const val MIN_STROKE_LENGTH = 0.35f
+    /** Stroke pendek disengaja (detail mata/titik) tetap dipertahankan. */
+    const val MIN_SHORT_STROKE_LENGTH = 0.15f
     const val MAX_BATCH_STROKES = 40
 
     fun validateBatch(
@@ -123,12 +125,24 @@ object StrokeValidator {
                 }
             }
 
-            val smoothed = StrokeStabilizer.smooth(
-                points = cmd.points,
-                iterations = if (phase == DrawPhase.CONTOUR) 1 else 1,
-                minSpacingGrid = 0.45f,
-                maxPoints = 24
-            )
+            val smoothed = if (cmd.smoothing == false) {
+                // smoothing:false — titik dipertahankan apa adanya agar zigzag
+                // tajam dan garis pendek detail tidak hilang/dimuluskan.
+                val deduped = cmd.points.filterIndexed { i, pt ->
+                    i == 0 || kotlin.math.hypot(pt.x - cmd.points[i - 1].x, pt.y - cmd.points[i - 1].y) > 0.01f
+                }
+                if (deduped.size <= 128) deduped else {
+                    val stride = (deduped.size + 127) / 128
+                    deduped.filterIndexed { i, _ -> i % stride == 0 || i == deduped.lastIndex }
+                }
+            } else {
+                StrokeStabilizer.smooth(
+                    points = cmd.points,
+                    iterations = 1,
+                    minSpacingGrid = 0.45f,
+                    maxPoints = 24
+                )
+            }
             if (allowedGridBounds != null) {
                 val outsideSmoothed = smoothed.firstOrNull { !allowedGridBounds.contains(it.x, it.y) }
                 if (outsideSmoothed != null) {
@@ -142,11 +156,12 @@ object StrokeValidator {
                 }
             }
             val length = StrokeStabilizer.pathLength(smoothed)
-            if (length < MIN_STROKE_LENGTH) {
+            val minLength = if (cmd.smoothing == false) MIN_SHORT_STROKE_LENGTH else MIN_STROKE_LENGTH
+            if (length < minLength) {
                 issues.add(
                     ValidationIssue(
                         idx,
-                        "$issuePrefix: terlalu pendek (${String.format(Locale.US, "%.2f", length)} < $MIN_STROKE_LENGTH) — hindari coretan titik acak."
+                        "$issuePrefix: terlalu pendek (${String.format(Locale.US, "%.2f", length)} < $minLength) — hindari coretan titik acak."
                     )
                 )
                 return@forEachIndexed

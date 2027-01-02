@@ -261,7 +261,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "draw_strokes",
-                    description = "Menggambar batch stroke tervalidasi pada grid semantik 50x50 di dalam canvas yang sudah dikonfirmasi pengguna. Memblokir otomatis zona terlarang (Submit, Go Back, Sampah, Toko) serta scaffold internal. Respons SELALU memuat submitted, accepted, rejectedCount, dan rejectedStrokes [{index,region,stage,reason}] per stroke yang gugur (stage: validator/safety_guard/template) — bila 50 terkirim 36 diterima, 14 sisanya terdaftar beralasan di sana.",
+                    description = "AKURASI: smoothing=false per stroke/batch mempertahankan titik apa adanya (zigzag tajam & stroke pendek detail tidak hilang); coordinate_space=normalized memakai desimal 0..1, grid100/grid1000 grid halus, default grid50 tetap didukung; wait_until_done_ms menunggu eksekusi selesai. Menggambar batch stroke tervalidasi pada grid semantik 50x50 di dalam canvas yang sudah dikonfirmasi pengguna. Memblokir otomatis zona terlarang (Submit, Go Back, Sampah, Toko) serta scaffold internal. Respons SELALU memuat submitted, accepted, rejectedCount, dan rejectedStrokes [{index,region,stage,reason}] per stroke yang gugur (stage: validator/safety_guard/template) — bila 50 terkirim 36 diterima, 14 sisanya terdaftar beralasan di sana.",
                     properties = JSONObject()
                         .put(
                             "label",
@@ -293,6 +293,9 @@ object McpToolDefinitions {
                                 .put("type", "boolean")
                                 .put("description", "true hanya jika bentuk besar sudah benar sebelum tahap DETAIL.")
                         )
+                        .put("coordinate_space", JSONObject().put("type", "string").put("enum", JSONArray().put("grid50").put("normalized").put("grid100").put("grid1000")).put("description", "Ruang koordinat titik: grid50 default 0..50, normalized desimal 0..1, grid100 0..100, grid1000 0..1000."))
+                        .put("smoothing", JSONObject().put("type", "boolean").put("description", "Default true. false = titik dipertahankan apa adanya untuk seluruh batch (per stroke juga bisa)."))
+                        .put("wait_until_done_ms", JSONObject().put("type", "integer").put("description", "Tunggu eksekusi selesai sampai sekian ms (maks 120000); respons memuat finishedWithinWait."))
                         .put(
                             "strokes",
                             JSONObject()
@@ -561,6 +564,15 @@ object McpToolDefinitions {
                     name = "get_template_guide",
                     description = "Membaca panduan template dari gambar acuan yang ditempel pengguna di Studio (bukan jiplakan garis). Mengembalikan valueMapAscii 25x25 digit 0..9 (0=biarkan putih, 9=hitam pekat; sel kolom c baris r menutupi grid x c*2..c*2+2, y r*2..r*2+2), flowMapAscii arah arsir per sel ('-' mendatar, '|' tegak, '/' naik, '\\' turun, '.' jangan diarsir), regions dark/mid/keepWhite berkoordinat grid 0..50, langkah howToDraw, dan exampleStroke. Baca ini SEBELUM menggambar bila templateGuideActive, uji batch dengan simulate_strokes (error dihitung terhadap template ini), lalu draw_strokes mengikuti value+flow.",
                     properties = JSONObject(),
+                    required = emptyList()
+                )
+            )
+            put(
+                tool(
+                    name = "get_execution_status",
+                    description = "Status eksekusi gambar nyata (running/paused/percent/stroke selesai). wait_ms>0 = mode tunggu long-poll sampai eksekusi idle/selesai atau timeout (maks 120000), respons finishedWithinWait. Pakai ini sebelum capture_screen agar tidak memotret gambar setengah jadi.",
+                    properties = JSONObject()
+                        .put("wait_ms", JSONObject().put("type", "integer").put("description", "Tunggu sampai idle maks sekian ms (default 0 = langsung).")),
                     required = emptyList()
                 )
             )

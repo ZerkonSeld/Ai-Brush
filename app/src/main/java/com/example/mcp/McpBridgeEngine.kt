@@ -98,6 +98,8 @@ class McpBridgeEngine(
                     .put("readyForExecution", cal.isReadyForExecution)
                     .put("accessibilityConnected", host.isAccessibilityConnected())
                     .put("canvas", cal.canvas?.toJson() ?: JSONObject.NULL)
+                    .put("canvasAspectWidthOverHeight", cal.canvas?.let { if (it.height > 0f) (it.width / it.height).toDouble() else JSONObject.NULL } ?: JSONObject.NULL)
+                    .put("coordinateSpaces", JSONArray(listOf("grid50 (default 0..50)", "normalized (desimal 0..1, rasio canvas dipertahankan)", "grid100 (0..100)", "grid1000 (0..1000 halus)")))
                     .put("drawRegionEnabled", cal.drawRegionEnabled)
                     .put("drawRegionLabel", cal.regionSummaryLabel())
                     .put("allowedDrawRegionNormalized", cal.normalizedDrawRegionClamped()?.toJson() ?: JSONObject.NULL)
@@ -281,6 +283,8 @@ class McpBridgeEngine(
                 textToolResult(summary.toString(2), isError = false)
             }
 
+            "get_execution_status" -> handleExecutionStatus(args)
+
             "pause_drawing" -> textToolResult(host.pauseOrResume(), isError = false)
 
             "stop_drawing" -> textToolResult(host.stopDrawing(), isError = false)
@@ -365,7 +369,7 @@ class McpBridgeEngine(
         }
     }
 
-    private fun handleDrawStrokes(args: JSONObject): JSONObject {
+    private suspend fun handleDrawStrokes(args: JSONObject): JSONObject {
         val cal: CalibrationMap = host.getCalibration()
         if (!cal.isReadyForExecution) {
             return textToolResult(
@@ -386,6 +390,9 @@ class McpBridgeEngine(
             .put("phase", "SHADING")
             .put("diagnosis", label)
             .put("strokes", strokesArr)
+        if (args.has("smoothing") && !args.isNull("smoothing")) {
+            envelope.put("smoothing", args.optBoolean("smoothing", true))
+        }
 
         val parsed = TolerantStrokeParser.parse(envelope.toString())
         if (parsed !is ParseResult.Success) {
@@ -393,14 +400,27 @@ class McpBridgeEngine(
             return textToolResult("DITOLAK parser: $err", isError = true)
         }
 
+        val space = args.optString("coordinate_space", "grid50").trim().lowercase()
+        val scale = coordinateScale(space)
+            ?: return textToolResult(
+                "DITOLAK: coordinate_space '$space' tidak dikenal. Pakai grid50 (default), normalized (0..1), grid100, atau grid1000.",
+                isError = true
+            )
+        val commands = parsed.envelope.strokes.map { cmd ->
+            if (scale == 1f) cmd else cmd.copy(
+                points = cmd.points.map { com.example.domain.GridPoint(it.x * scale, it.y * scale) }
+            )
+        }
         return executeStrokeCommands(
-            commands = parsed.envelope.strokes,
+            commands = commands,
             cal = cal,
             label = label,
             replacePlan = replacePlan,
             macroReady = macroReady,
             reply = args.optString("reply", "").trim(),
-            agentName = args.optString("agent_name", "Muse").trim().ifBlank { "Muse" }
+            agentName = args.optString("agent_name", "Muse").trim().ifBlank { "Muse" },
+            extraSummary = JSONObject().put("coordinateSpace", space),
+            waitUntilDoneMs = args.optLong("wait_until_done_ms", 0L).coerceIn(0L, 120_000L)
         )
     }
 
@@ -413,7 +433,7 @@ class McpBridgeEngine(
      * mengarsir area keepWhite), ditolak seperti simulate_strokes, kecuali
      * force=true. dry_run=true hanya menghitung tanpa menggambar.
      */
-    private fun handleHatchRegion(args: JSONObject): JSONObject {
+    private suspend fun handleHatchRegion(args: JSONObject): JSONObject {
         val cal: CalibrationMap = host.getCalibration()
         if (!cal.isReadyForExecution) {
             return textToolResult(
@@ -520,7 +540,7 @@ class McpBridgeEngine(
      * renggang / keepWhite kosong. dry_run default TRUE (hitung dulu);
      * kirim dry_run=false untuk benar-benar menggambar.
      */
-    private fun handleTraceTemplate(args: JSONObject): JSONObject {
+    private suspend fun handleTraceTemplate(args: JSONObject): JSONObject {
         val cal: CalibrationMap = host.getCalibration()
         if (!cal.isReadyForExecution) {
             return textToolResult(
@@ -734,7 +754,7 @@ class McpBridgeEngine(
      * lalu submit. [templateGate]=true menolak batch yang menaikkan error
      * template (area keepWhite), sama seperti simulate_strokes.
      */
-    private fun executeStrokeCommands(
+    private suspend fun executeStrokeCommands(
         commands: List<com.example.domain.RawStrokeCommand>,
         cal: CalibrationMap,
         label: String,
@@ -744,7 +764,8 @@ class McpBridgeEngine(
         agentName: String,
         extraSummary: JSONObject? = null,
         templateGate: Boolean = false,
-        dryRun: Boolean = false
+        dryRun: Boolean = false,
+        waitUntilDoneMs: Long = 0L
     ): JSONObject {
         val activeBounds = cal.activeGridBounds()
         // Laporan penolakan PER STROKE (index global sesuai urutan kiriman agent),
@@ -910,10 +931,68 @@ class McpBridgeEngine(
                 .put("validationIssues", validationIssueCount)
                 .put("regionLabel", cal.regionSummaryLabel())
                 .put("message", submitRes.getOrThrow())
+            if (waitUntilDoneMs > 0) {
+                val deadline = System.currentTimeMillis() + waitUntilDoneMs
+                var st = host.getExecutionStatus()
+                // Beri kesempatan eksekusi mulai, lalu tunggu sampai idle/selesai.
+                var waitedStart = 0L
+                while (!st.isRunning && waitedStart < 3_000L && System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(200); waitedStart += 200
+                    st = host.getExecutionStatus()
+                }
+                while (st.isRunning && System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(400)
+                    st = host.getExecutionStatus()
+                }
+                summary.put("waitedUntilDoneMs", waitUntilDoneMs)
+                    .put("executionRunning", st.isRunning)
+                    .put("executionPercent", st.percent)
+                    .put("executionMessage", st.statusMessage)
+                    .put("finishedWithinWait", !st.isRunning)
+            }
             attachReport(summary)
             extraSummary?.keys()?.forEach { key -> summary.put(key, extraSummary.get(key)) }
             textToolResult(summary.toString(), isError = false)
         }
+    }
+
+    /** Faktor skala ruang koordinat agent -> grid internal 50x50. */
+    private fun coordinateScale(space: String): Float? = when (space) {
+        "grid50", "grid", "50" -> 1f
+        "normalized", "normalised", "decimal", "0..1" -> 50f
+        "grid100", "100" -> 0.5f
+        "grid1000", "1000" -> 0.05f
+        else -> null
+    }
+
+    /**
+     * get_execution_status: status eksekusi nyata; wait_ms = mode tunggu
+     * (long-poll) sampai eksekusi selesai/idle atau timeout, agar agent
+     * tidak menebak apakah gambar sudah selesai.
+     */
+    private suspend fun handleExecutionStatus(args: JSONObject): JSONObject {
+        val waitMs = args.optLong("wait_ms", 0L).coerceIn(0L, 120_000L)
+        var st = host.getExecutionStatus()
+        if (waitMs > 0 && st.isRunning) {
+            val deadline = System.currentTimeMillis() + waitMs
+            while (st.isRunning && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(400)
+                st = host.getExecutionStatus()
+            }
+        }
+        val payload = JSONObject()
+            .put("running", st.isRunning)
+            .put("paused", st.isPaused)
+            .put("stopped", st.isStopped)
+            .put("phase", st.phase.name)
+            .put("completedStrokes", st.completedStrokes)
+            .put("totalStrokes", st.totalStrokes)
+            .put("percent", st.percent)
+            .put("message", st.statusMessage)
+            .put("idle", !st.isRunning)
+            .put("waitedMs", waitMs)
+            .put("finishedWithinWait", !st.isRunning)
+        return textToolResult(payload.toString(2), isError = false)
     }
 
     private suspend fun handleGetChatMessages(args: JSONObject): JSONObject {
