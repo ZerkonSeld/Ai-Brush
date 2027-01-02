@@ -306,13 +306,13 @@ class FloatingBrushOverlay(
         chatDrawer.addView(chatHeader)
         // Indikator status jelas: terkirim menunggu / dibaca nama+jam /
         // dibalas / belum dibaca agent (jujur, dengan batas MCP).
-        val statusHint = TextView(context).apply {
+        val chatStatusHintView = TextView(context).apply {
             text = ChatStatus.statusLine(currentMessages)
             textSize = 10f
             setTextColor(Color.parseColor("#F5C36A"))
             setPadding(dp(2), 0, dp(2), dp(3))
         }
-        chatDrawer.addView(statusHint)
+        chatDrawer.addView(chatStatusHintView)
 
         val chatMsgList = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -527,7 +527,7 @@ class FloatingBrushOverlay(
             regionToggleBtn = regionBtn
             chatToggleBtn = chatToggle
             chatConnHint = connHint
-            chatStatusHint = statusHint
+            chatStatusHint = chatStatusHintView
             feedbackText = statusHint
             chatListContainer = chatMsgList
             chatScrollView = chatScroll
