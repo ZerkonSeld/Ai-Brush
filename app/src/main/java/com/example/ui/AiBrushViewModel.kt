@@ -760,7 +760,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
                 val renderBmp = renderToBitmap(plan, includeScaffold = false, size = 800)
                 val tgtPixels = field.toGrayscaleArgb(800, 800)
                 val tgtBmp = Bitmap.createBitmap(tgtPixels, 800, 800, Bitmap.Config.ARGB_8888)
-                val guide = com.example.composition.TemplateGuide.fromField(field, theme)
+                val guide = com.example.composition.TemplateGuide.fromField(field, theme, decoded.width.toFloat() / decoded.height.coerceAtLeast(1))
                 Triple(field, plan, renderBmp to tgtBmp) to guide
             }
             decoded.recycle()

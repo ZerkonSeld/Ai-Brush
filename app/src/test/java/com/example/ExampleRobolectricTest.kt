@@ -2034,4 +2034,87 @@ class ExampleRobolectricTest {
         assertTrue(rejected.contains("tidak ditimpa"))
         assertEquals("Dari link", installed?.name)
     }
+
+    @Test
+    fun `trace letterbox rasio terjaga stroke panjang kontur dulu brush diperingatkan`() = runTest {
+        // Gambar persegi: blok gelap tengah, pinggir putih (kasus link Kazaya).
+        val n = 236
+        val argb = IntArray(n * n) { i ->
+            val x = i % n; val y = i / n
+            if (x in 60..175 && y in 60..175) 0xFF101010.toInt() else 0xFFFFFFFF.toInt()
+        }
+        val guide = com.example.composition.TemplateGuide.fromField(
+            com.example.composition.HighResField.fromArgb(argb, n, n), "Persegi", 1f
+        )
+        // Canvas fisik tinggi rasio 0.53: tanpa letterbox gambar meregang vertikal.
+        val trace = com.example.composition.TemplateTrace.generate(
+            guide, maxStrokes = 900, includeContour = true, canvasAspect = 0.53f
+        )
+        assertTrue(trace.commands.isNotEmpty())
+        assertEquals(1f, trace.letterboxScaleX, 0.001f)
+        assertEquals(0.53f, trace.letterboxScaleY, 0.001f)
+        val xs = trace.commands.flatMap { it.points }.map { it.x }
+        val ys = trace.commands.flatMap { it.points }.map { it.y }
+        val gridW = xs.max() - xs.min(); val gridH = ys.max() - ys.min()
+        // Rasio fisik = (gridW * canvasW) / (gridH * canvasH); canvasW/canvasH=0.53
+        // dan blok sumber persegi, jadi rasio fisik harus ~1, bukan ~0.53.
+        val physicalAspect = (gridW / gridH) * 0.53f
+        assertTrue("rasio fisik $physicalAspect grid ${gridW}x$gridH",
+            physicalAspect in 0.8f..1.25f)
+        // Kontur siluet pertama.
+        assertEquals("CONTOUR", trace.commands.first().phase)
+        // Segmen pendek digabung: jumlah turun dan ada stroke panjang.
+        assertTrue("merge ${trace.segmentsBeforeMerge} -> ${trace.commands.size}",
+            trace.commands.size < trace.segmentsBeforeMerge)
+        val maxLen = trace.commands.maxOf { cmd ->
+            val a = cmd.points.first(); val b = cmd.points.last()
+            kotlin.math.hypot(b.x - a.x, b.y - a.y)
+        }
+        assertTrue("stroke terpanjang $maxLen harus panjang", maxLen >= 8f)
+        // Target letterbox: tengah gelap, atas/bawah kosong.
+        val target = com.example.composition.TemplateTrace.letterboxedTarget(guide, 0.53f)
+        assertTrue(target.get(25, 25) > 0.5f)
+        assertEquals(0f, target.get(25, 2), 0.001f)
+        assertEquals(0f, target.get(25, 47), 0.001f)
+
+        // MCP: brush belum terkalibrasi -> brushWarning eksplisit, tetap gambar;
+        // slider terkalibrasi -> brush kecil diatur otomatis (tap size_slider).
+        var submitted: List<ValidatedStroke> = emptyList()
+        val taps = mutableListOf<Pair<NormalizedPoint, String>>()
+        var calibration = CalibrationMap(
+            canvas = NormalizedRect(0.05f, 0.2f, 0.95f, 0.9f), confirmedByUser = true
+        )
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = calibration
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override fun getScreenSizePx() = 1220 to 2712
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String): Result<String> {
+                taps += point to toolName; return Result.success("ok")
+            }
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String): Result<String> {
+                submitted = strokes; return Result.success("ok")
+            }
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+            override fun getTemplateGuide() = guide
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        fun call(args: String) =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"trace_template\",\"arguments\":$args}}"
+        val warned = engine.handleJsonRpc(call("{\"dry_run\":false,\"max_strokes\":900}"))!!
+        assertTrue("warned=$warned", warned.contains("PERINGATAN BRUSH"))
+        assertTrue("warned=$warned", warned.contains("letterboxScaleY"))
+        assertTrue("trace letterbox tidak boleh ditolak gate: $warned", submitted.isNotEmpty())
+        assertTrue("tidak ada tap tanpa marker", taps.isEmpty())
+
+        calibration = calibration.copy(sizeSlider = NormalizedRect(0.1f, 0.92f, 0.4f, 0.95f))
+        val auto = engine.handleJsonRpc(call("{\"dry_run\":false,\"max_strokes\":900}"))!!
+        assertTrue("auto=$auto", auto.contains("brushAppliedSize"))
+        assertTrue("slider ukuran harus diketuk kecil: taps=$taps",
+            taps.any { it.second == "size_slider" && it.first.x < 0.16f })
+    }
 }

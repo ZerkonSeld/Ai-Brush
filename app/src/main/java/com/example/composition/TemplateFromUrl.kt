@@ -135,7 +135,7 @@ object TemplateFromUrl {
         val pixels = IntArray(bmp.width * bmp.height)
         bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
         val field = HighResField.fromArgb(pixels, bmp.width, bmp.height)
-        val guide = TemplateGuide.fromField(field, name)
+        val guide = TemplateGuide.fromField(field, name, bmp.width.toFloat() / bmp.height.coerceAtLeast(1))
         if (bmp !== raw) bmp.recycle()
         raw.recycle()
         return Result.success(

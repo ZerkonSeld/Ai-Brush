@@ -32,7 +32,9 @@ data class TemplateGuide(
     /** Kegelapan per sel panduan 25x25. */
     val cellValue: FloatArray,
     /** Arah arsir per sel panduan 25x25 dalam derajat (tangen kontur). */
-    val cellFlowDeg: FloatArray
+    val cellFlowDeg: FloatArray,
+    /** Rasio lebar/tinggi gambar sumber asli (1 = persegi / tidak diketahui). */
+    val sourceAspect: Float = 1f
 ) {
     fun targetGrid(): DarknessGrid = DarknessGrid(50, target50.copyOf())
 
@@ -101,6 +103,7 @@ data class TemplateGuide(
         return JSONObject()
             .put("templateGuideActive", true)
             .put("name", name)
+            .put("sourceAspect", sourceAspect.toDouble())
             .put("grid", "0..50, sama dengan draw_strokes; x ke kanan, y ke bawah")
             .put("cells", CELLS)
             .put("cellGridSize", 2)
@@ -132,6 +135,7 @@ data class TemplateGuide(
         .put("target50", JSONArray(target50.map { (it * 1000).roundToInt() / 1000.0 }))
         .put("cellValue", JSONArray(cellValue.map { (it * 1000).roundToInt() / 1000.0 }))
         .put("cellFlowDeg", JSONArray(cellFlowDeg.map { it.roundToInt() }))
+        .put("sourceAspect", sourceAspect.toDouble())
         .toString()
 
     /** Render PNG bukti: kiri value map, kanan flow map (garis arah per sel). */
@@ -189,7 +193,7 @@ data class TemplateGuide(
         }
 
         /** Bangun panduan dari HighResField gambar acuan (value + ETF flow). */
-        fun fromField(field: HighResField, name: String): TemplateGuide {
+        fun fromField(field: HighResField, name: String, sourceAspect: Float = 1f): TemplateGuide {
             val target50 = field.toDarknessGrid50().values.copyOf()
             val cellValue = FloatArray(CELLS * CELLS)
             val cellFlow = FloatArray(CELLS * CELLS)
@@ -218,7 +222,8 @@ data class TemplateGuide(
                     else (Math.toDegrees(atan2(sy.toDouble(), sx.toDouble())) * 0.5).toFloat()
                 }
             }
-            return TemplateGuide(name, System.currentTimeMillis(), target50, cellValue, cellFlow)
+            return TemplateGuide(name, System.currentTimeMillis(), target50, cellValue, cellFlow,
+                sourceAspect.coerceIn(0.1f, 10f))
         }
 
         fun fromPersistJson(raw: String): TemplateGuide? = try {
@@ -233,7 +238,8 @@ data class TemplateGuide(
                 createdAtMs = o.optLong("createdAtMs", 0L),
                 target50 = floats("target50", 2500),
                 cellValue = floats("cellValue", CELLS * CELLS),
-                cellFlowDeg = floats("cellFlowDeg", CELLS * CELLS)
+                cellFlowDeg = floats("cellFlowDeg", CELLS * CELLS),
+                sourceAspect = o.optDouble("sourceAspect", 1.0).toFloat().coerceIn(0.1f, 10f)
             )
         } catch (_: Exception) {
             null

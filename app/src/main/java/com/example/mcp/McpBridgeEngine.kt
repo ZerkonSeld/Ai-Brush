@@ -61,7 +61,7 @@ class McpBridgeEngine(
                         "serverInfo",
                         JSONObject()
                             .put("name", "ai-brush-mcp")
-                            .put("version", "1.8.0")
+                            .put("version", "1.8.1")
                     )
                     .put(
                         "instructions",
@@ -105,6 +105,11 @@ class McpBridgeEngine(
         } else {
             (canvas.width / canvas.height).toDouble()
         }
+    }
+
+    private fun canvasAspectFloat(canvas: NormalizedRect?): Float? {
+        val a = canvasAspect(canvas)
+        return (a as? Double)?.toFloat()?.takeIf { it > 0f }
     }
 
     private fun canvasSizePx(canvas: NormalizedRect?): Any {
@@ -670,6 +675,7 @@ class McpBridgeEngine(
         val minValue = args.optDouble("min_value", com.example.composition.TemplateTrace.MIN_VALUE.toDouble()).toFloat()
         val widthGrid = args.optDouble("width_grid", 0.3).toFloat()
         val levels = args.optInt("levels", 5).coerceIn(4, 6)
+        val canvasAspect = canvasAspectFloat(cal.canvas)
         var trace = com.example.composition.TemplateTrace.generate(
             guide = guide,
             maxStrokes = maxStrokes,
@@ -677,13 +683,18 @@ class McpBridgeEngine(
             bounds = cal.activeGridBounds(),
             widthGrid = widthGrid,
             levels = levels,
-            includeContour = args.optBoolean("contour", false),
-            silhouetteFirst = args.optBoolean("silhouette_first", false)
+            // Kontur siluet jelas dulu secara default (contour=false untuk mematikan).
+            includeContour = args.optBoolean("contour", true),
+            silhouetteFirst = args.optBoolean("silhouette_first", false),
+            canvasAspect = canvasAspect
         )
         val deadlineSec = args.optDouble("deadline_s", 0.0).toFloat()
         var trimmedToDeadline = false
         if (deadlineSec > 0f) {
-            val ordered = trace.commands.sortedByDescending { it.targetValue ?: 0f }
+            // Kontur tetap pertama, baru arsir gelap->terang.
+            val ordered = trace.commands.sortedWith(
+                compareBy({ if (it.phase == "CONTOUR") 0 else 1 }, { -(it.targetValue ?: 0f) })
+            )
             val trimmed = com.example.composition.TemplateTrace.trimToDeadline(ordered, deadlineSec)
             trimmedToDeadline = trimmed.size < trace.commands.size
             trace = trace.copy(commands = trimmed)
@@ -695,8 +706,34 @@ class McpBridgeEngine(
             )
         }
         val dryRun = args.optBoolean("dry_run", true)
+        // Brush: arsir trace butuh brush kecil. Bila slider ukuran terkalibrasi,
+        // atur kecil dulu (kecuali auto_brush=false); bila belum, beri peringatan
+        // eksplisit di respons, jangan menggambar tebal diam-diam.
+        var brushWarning: String? = null
+        var brushApplied: Double? = null
+        if (!dryRun && args.optBoolean("auto_brush", true)) {
+            val brushSize = args.optDouble("brush_size", 0.08)
+            if (cal.sizeSlider != null) {
+                val brushResp = handleSetBrush(
+                    JSONObject().put("size", brushSize)
+                )
+                if (!brushResp.optBoolean("isError", true)) brushApplied = brushSize
+                else brushWarning = "set_brush kecil gagal: $brushResp"
+            } else {
+                brushWarning = "PERINGATAN BRUSH: slider ukuran belum terkalibrasi, ukuran brush saat ini tidak diketahui dan bisa terlalu tebal untuk arsir. Kecilkan brush manual (mis. ukuran 1) atau tandai Slider Ukuran di tab Kalibrasi agar aplikasi mengaturnya otomatis."
+            }
+        } else if (!dryRun) {
+            brushWarning = "auto_brush=false: ukuran brush tidak diubah aplikasi; pastikan brush sudah kecil sebelum trace."
+        }
         val extra = JSONObject()
             .put("tool", "trace_template")
+            .put("canvasAspect", canvasAspect?.toDouble() ?: JSONObject.NULL)
+            .put("letterboxScaleX", trace.letterboxScaleX.toDouble())
+            .put("letterboxScaleY", trace.letterboxScaleY.toDouble())
+            .put("segmentsBeforeMerge", trace.segmentsBeforeMerge)
+            .put("contourFirst", trace.commands.firstOrNull()?.phase == "CONTOUR")
+            .put("brushAppliedSize", brushApplied ?: JSONObject.NULL)
+            .put("brushWarning", brushWarning ?: JSONObject.NULL)
             .put("templateGuideName", guide.name)
             .put("generatedStrokes", trace.commands.size)
             .put("keepWhiteCellsSkipped", trace.keepWhiteCells)
@@ -731,7 +768,9 @@ class McpBridgeEngine(
             agentName = args.optString("agent_name", "Muse").trim().ifBlank { "Muse" },
             extraSummary = extra,
             templateGate = !args.optBoolean("force", false),
-            dryRun = dryRun
+            dryRun = dryRun,
+            templateTargetOverride = com.example.composition.TemplateTrace
+                .letterboxedTarget(guide, canvasAspect)
         )
     }
 
@@ -880,12 +919,17 @@ class McpBridgeEngine(
             widthGrid = args.optDouble("width_grid", 0.35).toFloat(),
             levels = levels,
             includeContour = true,
-            silhouetteFirst = true
+            silhouetteFirst = true,
+            canvasAspect = canvasAspectFloat(cal.canvas)
         )
         if (trace.commands.isEmpty()) {
             return textToolResult("Template '${match.theme}' tidak menghasilkan stroke.", isError = true)
         }
-        val ordered = trace.commands.sortedByDescending { it.targetValue ?: 0f }
+        // Kontur siluet pertama, baru arsir gelap->terang (sort nilai saja
+        // membuang kontur ke tengah karena targetValue-nya sama-sama tinggi).
+        val ordered = trace.commands.sortedWith(
+            compareBy({ if (it.phase == "CONTOUR") 0 else 1 }, { -(it.targetValue ?: 0f) })
+        )
         val trimmed = com.example.composition.TemplateTrace.trimToDeadline(ordered, deadlineSec)
         val dryRun = args.optBoolean("dry_run", false)
         val extra = JSONObject()
@@ -1517,7 +1561,8 @@ class McpBridgeEngine(
         extraSummary: JSONObject? = null,
         templateGate: Boolean = false,
         dryRun: Boolean = false,
-        waitUntilDoneMs: Long = 0L
+        waitUntilDoneMs: Long = 0L,
+        templateTargetOverride: com.example.composition.DarknessGrid? = null
     ): JSONObject {
         val activeBounds = cal.activeGridBounds()
         // Laporan penolakan PER STROKE (index global sesuai urutan kiriman agent),
@@ -1602,7 +1647,7 @@ class McpBridgeEngine(
         // memuat stroke baru, jadi "before" akan salah).
         val templateGuide = host.getTemplateGuide()
         val templateErrors = templateGuide?.let { guide ->
-            val target = guide.targetGrid()
+            val target = templateTargetOverride ?: guide.targetGrid()
             val before = com.example.composition.StrokeSimulator.rasterize(
                 com.example.composition.DarknessGrid(),
                 if (replacePlan) emptyList() else host.getActivePlan()?.executableStrokes ?: emptyList()

@@ -48,7 +48,12 @@ object TemplateTrace {
         /** Jumlah sel keepWhite yang sengaja dikosongkan. */
         val keepWhiteCells: Int,
         /** Jumlah sel di luar region gambar aktif yang dilewati. */
-        val outsideRegionCells: Int
+        val outsideRegionCells: Int,
+        /** Skala letterbox grid->grid (1,1 = tanpa letterbox). */
+        val letterboxScaleX: Float = 1f,
+        val letterboxScaleY: Float = 1f,
+        /** Jumlah segmen pendek sebelum digabung jadi stroke panjang. */
+        val segmentsBeforeMerge: Int = 0
     )
 
     /** Jarak arsir per tingkat kegelapan: makin gelap makin rapat. */
@@ -88,7 +93,14 @@ object TemplateTrace {
         widthGrid: Float = 0.3f,
         levels: Int = 5,
         includeContour: Boolean = false,
-        silhouetteFirst: Boolean = false
+        silhouetteFirst: Boolean = false,
+        /**
+         * Rasio lebar/tinggi FISIK canvas. Grid 50x50 dipetakan ke rect canvas
+         * yang biasanya tinggi, jadi tanpa letterbox gambar persegi meregang
+         * vertikal. Bila diisi, seluruh trace diskalakan letterbox di tengah
+         * grid agar rasio fisik gambar terjaga.
+         */
+        canvasAspect: Float? = null
     ): Result {
         val cap = maxStrokes.coerceIn(10, MAX_STROKES)
         val threshold = minValue.coerceIn(0.03f, 0.9f)
@@ -171,6 +183,17 @@ object TemplateTrace {
             commands = commands.sortedByDescending { it.targetValue ?: 0f }
         }
 
+        val segmentsBeforeMerge = commands.size
+        commands = mergeCollinear(commands)
+        val (lbX, lbY) = letterboxScales(canvasAspect)
+        if (lbX != 1f || lbY != 1f) {
+            commands = commands.map { cmd ->
+                cmd.copy(points = cmd.points.map { pt ->
+                    GridPoint(25f + (pt.x - 25f) * lbX, 25f + (pt.y - 25f) * lbY)
+                })
+            }
+        }
+
         val stats = commands.groupBy { bandLabel(it.targetValue ?: 0f) }
             .map { (label, list) ->
                 val values = list.map { it.targetValue ?: 0f }
@@ -190,8 +213,99 @@ object TemplateTrace {
             spacingScaled = scale > 1f || truncated,
             spacingScale = scale,
             keepWhiteCells = keepWhite,
-            outsideRegionCells = outside
+            outsideRegionCells = outside,
+            letterboxScaleX = lbX,
+            letterboxScaleY = lbY,
+            segmentsBeforeMerge = segmentsBeforeMerge
         )
+    }
+
+
+    /** Skala letterbox: panduan persegi dipasang utuh di canvas fisik. */
+    fun letterboxScales(canvasAspect: Float?): Pair<Float, Float> {
+        if (canvasAspect == null || canvasAspect <= 0f || canvasAspect.isNaN()) return 1f to 1f
+        val a = canvasAspect.coerceIn(0.1f, 10f)
+        return minOf(1f, 1f / a) to minOf(1f, a)
+    }
+
+    /**
+     * Target kegelapan sesudah letterbox, untuk gate error template:
+     * stroke letterbox harus dinilai terhadap target letterbox yang sama,
+     * bukan target persegi lama (kalau tidak, trace benar malah ditolak).
+     */
+    fun letterboxedTarget(guide: TemplateGuide, canvasAspect: Float?): DarknessGrid {
+        val (sx, sy) = letterboxScales(canvasAspect)
+        if (sx == 1f && sy == 1f) return guide.targetGrid()
+        val out = DarknessGrid(50)
+        for (gy in 0 until 50) for (gx in 0 until 50) {
+            val ox = 25f + ((gx + 0.5f) - 25f) / sx
+            val oy = 25f + ((gy + 0.5f) - 25f) / sy
+            val v = if (ox in 0f..50f && oy in 0f..50f) {
+                guide.target50[oy.toInt().coerceIn(0, 49) * 50 + ox.toInt().coerceIn(0, 49)]
+            } else 0f
+            out.set(gx, gy, v)
+        }
+        return out
+    }
+
+    /**
+     * Gabung segmen pendek searah yang segaris menjadi stroke panjang.
+     * Arsiran per pita sel menghasilkan segmen blok pendek; garis yang
+     * segaris (offset tegak lurus mirip), searah, kegelapan mirip, dan
+     * celahnya kecil disambung jadi satu stroke mengikuti bentuk.
+     * Urutan relatif dipertahankan (kontur tetap di depan).
+     */
+    fun mergeCollinear(commands: List<RawStrokeCommand>): List<RawStrokeCommand> {
+        data class Seg(val idx: Int, val cmd: RawStrokeCommand, val ux: Float, val uy: Float,
+                       val offset: Float, val t0: Float, val t1: Float)
+        val segs = mutableListOf<Seg>()
+        val passthrough = mutableListOf<Pair<Int, RawStrokeCommand>>()
+        commands.forEachIndexed { idx, cmd ->
+            if (cmd.points.size != 2) { passthrough += idx to cmd; return@forEachIndexed }
+            val (a, b) = cmd.points
+            var ux = b.x - a.x; var uy = b.y - a.y
+            val len = kotlin.math.hypot(ux, uy)
+            if (len < 0.01f) { passthrough += idx to cmd; return@forEachIndexed }
+            ux /= len; uy /= len
+            if (ux < 0f || (ux == 0f && uy < 0f)) { ux = -ux; uy = -uy }
+            val offset = -uy * a.x + ux * a.y
+            val ta = ux * a.x + uy * a.y; val tb = ux * b.x + uy * b.y
+            segs += Seg(idx, cmd, ux, uy, offset, minOf(ta, tb), maxOf(ta, tb))
+        }
+        val used = BooleanArray(segs.size)
+        val merged = mutableListOf<Pair<Int, RawStrokeCommand>>()
+        val order = segs.indices.sortedWith(compareBy({ segs[it].cmd.phase ?: "" }, { segs[it].offset }, { segs[it].t0 }))
+        for (i in order) {
+            if (used[i]) continue
+            used[i] = true
+            var cur = segs[i]
+            var t0 = cur.t0; var t1 = cur.t1
+            var grew = true
+            while (grew) {
+                grew = false
+                for (j in order) {
+                    if (used[j]) continue
+                    val o = segs[j]
+                    if (o.cmd.phase != cur.cmd.phase) continue
+                    if (abs((o.cmd.targetValue ?: 0f) - (cur.cmd.targetValue ?: 0f)) > 0.15f) continue
+                    if (abs(o.ux * cur.uy - o.uy * cur.ux) > 0.17f) continue // >~10 derajat
+                    if (abs(o.offset - cur.offset) > 0.35f) continue
+                    val gap = maxOf(o.t0 - t1, t0 - o.t1)
+                    if (gap > 1.2f) continue
+                    used[j] = true
+                    t0 = minOf(t0, o.t0); t1 = maxOf(t1, o.t1)
+                    grew = true
+                }
+            }
+            // Titik ujung pada garis rata-rata offset segmen awal.
+            val nx = -cur.uy; val ny = cur.ux
+            fun pt(t: Float) = GridPoint(
+                (cur.ux * t + nx * cur.offset).coerceIn(0f, 50f),
+                (cur.uy * t + ny * cur.offset).coerceIn(0f, 50f)
+            )
+            merged += cur.idx to cur.cmd.copy(points = listOf(pt(t0), pt(t1)))
+        }
+        return (passthrough + merged).sortedBy { it.first }.map { it.second }
     }
 
     /** Spacing per tingkat terkuantisasi 4..6 tingkat (mode Garis realistis). */
