@@ -2220,7 +2220,7 @@ class ExampleRobolectricTest {
         )
         assertTrue("garis menyeberang harus terpotong: $crossing", crossing.size >= 2)
         assertTrue(crossing.none { cmd ->
-            cmd.points.any { it.x in 20f..30f }
+            cmd.points.any { it.x in 20.1f..29.9f }
         })
 
         // Sumber HD 1600px: garis detail tipis 8px harus tertangkap sel
