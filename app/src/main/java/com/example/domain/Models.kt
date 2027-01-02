@@ -150,6 +150,21 @@ data class CalibrationMap(
     val opacitySlider: NormalizedRect? = null,
     /** Tombol undo aplikasi target terkalibrasi pengguna; null = belum terdeteksi. */
     val undoButton: NormalizedPoint? = null,
+    /** Area palet kotak warna siap pakai terkalibrasi pengguna (set_color membaca pixel tiap kotak). */
+    val colorPalette: NormalizedRect? = null,
+    val paletteCols: Int = 8,
+    val paletteRows: Int = 4,
+    /** Track slider hue color picker terkalibrasi pengguna. */
+    val hueSlider: NormalizedRect? = null,
+    /** Kotak gelap-terang (saturation x value) color picker terkalibrasi pengguna. */
+    val svBox: NormalizedRect? = null,
+    /** Input hex warna terkalibrasi pengguna, bila aplikasi target punya. */
+    val hexInput: NormalizedPoint? = null,
+    /** Titik indikator warna aktif untuk verifikasi pixel sesudah set_color. */
+    val colorIndicator: NormalizedPoint? = null,
+    /** Profil kalibrasi ini milik package/orientasi apa; null = profil umum. */
+    val profilePackage: String? = null,
+    val profileOrientation: String? = null,
     val forbiddenZones: List<NormalizedRect> = emptyList(),
     val confirmedByUser: Boolean = false,
     val sourceWidth: Int = 0,
@@ -260,6 +275,15 @@ fun CalibrationMap.mergedWithScan(scanned: CalibrationMap): CalibrationMap =
         sizeSlider = scanned.sizeSlider ?: sizeSlider,
         opacitySlider = scanned.opacitySlider ?: opacitySlider,
         undoButton = scanned.undoButton ?: undoButton,
+        colorPalette = scanned.colorPalette ?: colorPalette,
+        paletteCols = if (scanned.colorPalette != null) scanned.paletteCols else paletteCols,
+        paletteRows = if (scanned.colorPalette != null) scanned.paletteRows else paletteRows,
+        hueSlider = scanned.hueSlider ?: hueSlider,
+        svBox = scanned.svBox ?: svBox,
+        hexInput = scanned.hexInput ?: hexInput,
+        colorIndicator = scanned.colorIndicator ?: colorIndicator,
+        profilePackage = scanned.profilePackage ?: profilePackage,
+        profileOrientation = scanned.profileOrientation ?: profileOrientation,
         forbiddenZones = if (scanned.forbiddenZones.isNotEmpty()) scanned.forbiddenZones else forbiddenZones,
         drawRegionEnabled = drawRegionEnabled,
         allowedDrawRegion = allowedDrawRegion

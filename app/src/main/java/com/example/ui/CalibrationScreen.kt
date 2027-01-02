@@ -74,7 +74,12 @@ private enum class EditTarget(val label: String) {
     BLACK("Hitam"),
     SIZE_SLIDER("Slider Ukuran"),
     OPACITY_SLIDER("Slider Opacity"),
-    UNDO("Undo")
+    UNDO("Undo"),
+    COLOR_PALETTE("Palet Warna"),
+    HUE_SLIDER("Slider Hue"),
+    SV_BOX("Kotak Gelap-Terang"),
+    HEX_INPUT("Input Hex"),
+    COLOR_INDICATOR("Indikator Warna")
 }
 
 private enum class CanvasCorner { NONE, TL, TR, BL, BR, MOVE }
@@ -258,6 +263,8 @@ fun CalibrationScreen(
                                         EditTarget.COLOR_PANEL -> latestOnUpdateMarker("colorPanel", NormalizedPoint(nx, ny))
                                         EditTarget.BLACK -> latestOnUpdateMarker("blackColor", NormalizedPoint(nx, ny))
                                         EditTarget.UNDO -> latestOnUpdateMarker("undoButton", NormalizedPoint(nx, ny))
+                                        EditTarget.HEX_INPUT -> latestOnUpdateMarker("hexInput", NormalizedPoint(nx, ny))
+                                        EditTarget.COLOR_INDICATOR -> latestOnUpdateMarker("colorIndicator", NormalizedPoint(nx, ny))
                                         EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER ->
                                             draftSliderRect = NormalizedRect(nx, ny, nx, ny)
                                     }
@@ -381,7 +388,9 @@ fun CalibrationScreen(
                                         EditTarget.COLOR_PANEL -> latestOnUpdateMarker("colorPanel", NormalizedPoint(nx, ny))
                                         EditTarget.BLACK -> latestOnUpdateMarker("blackColor", NormalizedPoint(nx, ny))
                                         EditTarget.UNDO -> latestOnUpdateMarker("undoButton", NormalizedPoint(nx, ny))
-                                        EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER -> {
+                                        EditTarget.HEX_INPUT -> latestOnUpdateMarker("hexInput", NormalizedPoint(nx, ny))
+                                        EditTarget.COLOR_INDICATOR -> latestOnUpdateMarker("colorIndicator", NormalizedPoint(nx, ny))
+                                        EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER, EditTarget.COLOR_PALETTE, EditTarget.HUE_SLIDER, EditTarget.SV_BOX -> {
                                             draftSliderRect = NormalizedRect(
                                                 left = minOf(startNorm.x, nx),
                                                 top = minOf(startNorm.y, ny),
@@ -418,13 +427,19 @@ fun CalibrationScreen(
                                             }
                                             draftForbiddenRect = null
                                         }
-                                        EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER -> {
+                                        EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER, EditTarget.COLOR_PALETTE, EditTarget.HUE_SLIDER, EditTarget.SV_BOX -> {
                                             draftSliderRect?.let { r ->
                                                 // Track slider boleh tipis di satu sumbu, tapi
                                                 // sumbu panjangnya harus cukup untuk nilai 0..1.
                                                 if (r.width >= 0.04f || r.height >= 0.04f) {
                                                     latestOnUpdateSliderRect(
-                                                        if (activeTarget == EditTarget.SIZE_SLIDER) "sizeSlider" else "opacitySlider",
+                                                        when (activeTarget) {
+                                                            EditTarget.SIZE_SLIDER -> "sizeSlider"
+                                                            EditTarget.OPACITY_SLIDER -> "opacitySlider"
+                                                            EditTarget.COLOR_PALETTE -> "colorPalette"
+                                                            EditTarget.HUE_SLIDER -> "hueSlider"
+                                                            else -> "svBox"
+                                                        },
                                                         r
                                                     )
                                                 }
@@ -583,7 +598,13 @@ fun CalibrationScreen(
                             (draftSliderRect?.takeIf { activeTarget == EditTarget.SIZE_SLIDER } ?: cal.sizeSlider)
                                 ?.let { it to Color(0xFF2563EB) },
                             (draftSliderRect?.takeIf { activeTarget == EditTarget.OPACITY_SLIDER } ?: cal.opacitySlider)
-                                ?.let { it to Color(0xFF7C3AED) }
+                                ?.let { it to Color(0xFF7C3AED) },
+                            (draftSliderRect?.takeIf { activeTarget == EditTarget.COLOR_PALETTE } ?: cal.colorPalette)
+                                ?.let { it to Color(0xFFDB2777) },
+                            (draftSliderRect?.takeIf { activeTarget == EditTarget.HUE_SLIDER } ?: cal.hueSlider)
+                                ?.let { it to Color(0xFFF59E0B) },
+                            (draftSliderRect?.takeIf { activeTarget == EditTarget.SV_BOX } ?: cal.svBox)
+                                ?.let { it to Color(0xFF0EA5E9) }
                         ).forEach { (r, color) ->
                             drawRect(
                                 color = color,
@@ -603,6 +624,13 @@ fun CalibrationScreen(
                                 radius = 6f,
                                 center = Offset(p.x * size.width, p.y * size.height)
                             )
+                        }
+                        cal.hexInput?.let { p ->
+                            drawCircle(color = Color(0xFFDB2777), radius = 14f, center = Offset(p.x * size.width, p.y * size.height))
+                        }
+                        cal.colorIndicator?.let { p ->
+                            drawCircle(color = Color(0xFF16A34A), radius = 14f, center = Offset(p.x * size.width, p.y * size.height))
+                            drawCircle(color = Color.White, radius = 6f, center = Offset(p.x * size.width, p.y * size.height))
                         }
                         cal.blackColor?.let { p ->
                             drawCircle(
@@ -750,11 +778,13 @@ fun CalibrationScreen(
                             Text("Hapus Zona")
                         }
                     }
-                    EditTarget.PENCIL, EditTarget.COLOR_PANEL, EditTarget.BLACK, EditTarget.UNDO -> {
+                    EditTarget.PENCIL, EditTarget.COLOR_PANEL, EditTarget.BLACK, EditTarget.UNDO, EditTarget.HEX_INPUT, EditTarget.COLOR_INDICATOR -> {
                         val key = when (activeTarget) {
                             EditTarget.PENCIL -> "pencil"
                             EditTarget.COLOR_PANEL -> "colorPanel"
                             EditTarget.UNDO -> "undoButton"
+                            EditTarget.HEX_INPUT -> "hexInput"
+                            EditTarget.COLOR_INDICATOR -> "colorIndicator"
                             else -> "blackColor"
                         }
                         OutlinedButton(
@@ -764,11 +794,17 @@ fun CalibrationScreen(
                             Text("Set null")
                         }
                     }
-                    EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER -> {
+                    EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER, EditTarget.COLOR_PALETTE, EditTarget.HUE_SLIDER, EditTarget.SV_BOX -> {
                         OutlinedButton(
                             onClick = {
                                 onUpdateSliderRect(
-                                    if (activeTarget == EditTarget.SIZE_SLIDER) "sizeSlider" else "opacitySlider",
+                                    when (activeTarget) {
+                                                            EditTarget.SIZE_SLIDER -> "sizeSlider"
+                                                            EditTarget.OPACITY_SLIDER -> "opacitySlider"
+                                                            EditTarget.COLOR_PALETTE -> "colorPalette"
+                                                            EditTarget.HUE_SLIDER -> "hueSlider"
+                                                            else -> "svBox"
+                                                        },
                                     null
                                 )
                             },
@@ -809,6 +845,11 @@ fun CalibrationScreen(
                     DetectionRow("Slider Ukuran", cal.sizeSlider?.let { "%.2f..%.2f".format(it.left, it.right) })
                     DetectionRow("Slider Opacity", cal.opacitySlider?.let { "%.2f..%.2f".format(it.left, it.right) })
                     DetectionRow("Tombol Undo", cal.undoButton?.let { "%.2f, %.2f".format(it.x, it.y) })
+                    DetectionRow("Palet Warna", cal.colorPalette?.let { "${cal.paletteCols}x${cal.paletteRows} kotak" })
+                    DetectionRow("Slider Hue", cal.hueSlider?.let { "%.2f..%.2f".format(it.left, it.right) })
+                    DetectionRow("Kotak Gelap-Terang", cal.svBox?.let { "%.2f,%.2f → %.2f,%.2f".format(it.left, it.top, it.right, it.bottom) })
+                    DetectionRow("Input Hex", cal.hexInput?.let { "%.2f, %.2f".format(it.x, it.y) })
+                    DetectionRow("Indikator Warna", cal.colorIndicator?.let { "%.2f, %.2f".format(it.x, it.y) })
                     DetectionRow(
                         label = "Konfirmasi",
                         value = if (cal.confirmedByUser) "Tersimpan & dikonfirmasi" else "Belum dikonfirmasi"

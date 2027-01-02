@@ -188,6 +188,12 @@ class McpBridgeEngine(
 
             "set_brush" -> handleSetBrush(args)
 
+            "list_controls" -> handleListControls()
+
+            "press" -> handlePress(args)
+
+            "set_color" -> handleSetColor(args)
+
             "undo" -> handleUndo(args)
 
             "get_chat_messages" -> handleGetChatMessages(args)
@@ -607,6 +613,352 @@ class McpBridgeEngine(
             extraSummary = extra,
             templateGate = !args.optBoolean("force", false),
             dryRun = dryRun
+        )
+    }
+
+
+    /**
+     * Kalibrasi efektif untuk kontrol: profil terkonfirmasi pengguna untuk
+     * package foreground + orientasi saat ini bila ada; selain itu kalibrasi
+     * aktif. Kalibrasi HANYA dari pengguna — agent tidak pernah membuat/
+     * mengubah marker, deteksi otomatis hanya saran di UI.
+     */
+    private fun effectiveCalibration(): Pair<CalibrationMap, String> {
+        val active = host.getCalibration()
+        val pkg = host.getForegroundPackage()
+        val orientation = host.getOrientation()
+        if (pkg != null) {
+            host.getProfileCalibration(pkg, orientation)?.let {
+                return it to "profile:$pkg/$orientation"
+            }
+            if (active.profilePackage != null && active.profilePackage != pkg) {
+                return active to "mismatch:kalibrasi milik ${active.profilePackage}, foreground $pkg"
+            }
+        }
+        return active to "active"
+    }
+
+    private data class ControlDef(
+        val name: String,
+        val kind: String,
+        val calibrated: Boolean,
+        val point: com.example.domain.NormalizedPoint? = null,
+        val rect: NormalizedRect? = null,
+        val hint: String
+    )
+
+    private fun controlDefs(cal: CalibrationMap): List<ControlDef> = listOf(
+        ControlDef("pencil", "button", cal.pencil != null, cal.pencil, hint = "Tandai Pensil di tab Kalibrasi."),
+        ControlDef("color_panel", "button", cal.colorPanel != null, cal.colorPanel, hint = "Tandai Panel Warna di tab Kalibrasi."),
+        ControlDef("black_color", "button", cal.blackColor != null, cal.blackColor, hint = "Tandai Hitam di tab Kalibrasi."),
+        ControlDef("size_slider", "slider", cal.sizeSlider != null, rect = cal.sizeSlider, hint = "Seret kotak Slider Ukuran di tab Kalibrasi."),
+        ControlDef("opacity_slider", "slider", cal.opacitySlider != null, rect = cal.opacitySlider, hint = "Seret kotak Slider Opacity di tab Kalibrasi."),
+        ControlDef("undo", "button", cal.undoButton != null, cal.undoButton, hint = "Tandai Undo di tab Kalibrasi."),
+        ControlDef("color_palette", "palette", cal.colorPalette != null, rect = cal.colorPalette, hint = "Seret kotak Palet Warna (${cal.paletteCols}x${cal.paletteRows}) di tab Kalibrasi."),
+        ControlDef("hue_slider", "slider", cal.hueSlider != null, rect = cal.hueSlider, hint = "Seret kotak Slider Hue di tab Kalibrasi."),
+        ControlDef("sv_box", "sv_box", cal.svBox != null, rect = cal.svBox, hint = "Seret kotak Gelap-Terang (SV) di tab Kalibrasi."),
+        ControlDef("hex_input", "text_input", cal.hexInput != null, cal.hexInput, hint = "Tandai Input Hex di tab Kalibrasi bila aplikasi punya."),
+        ControlDef("color_indicator", "indicator", cal.colorIndicator != null, cal.colorIndicator, hint = "Tandai Indikator Warna aktif di tab Kalibrasi untuk verifikasi set_color.")
+    )
+
+    private fun handleListControls(): JSONObject {
+        val (cal, profileStatus) = effectiveCalibration()
+        val controls = JSONArray(controlDefs(cal).map { c ->
+            JSONObject()
+                .put("name", c.name)
+                .put("kind", c.kind)
+                .put("status", if (c.calibrated) "calibrated" else "not_calibrated")
+                .put("calibrated", c.calibrated)
+                .put("hint", if (c.calibrated) JSONObject.NULL else c.hint)
+        })
+        val payload = JSONObject()
+            .put("foregroundPackage", host.getForegroundPackage() ?: JSONObject.NULL)
+            .put("orientation", host.getOrientation())
+            .put("profileStatus", profileStatus)
+            .put("confirmedByUser", cal.confirmedByUser)
+            .put("controls", controls)
+            .put(
+                "blockedAlways",
+                JSONArray(listOf("submit", "go_back", "trash", "shop", "paid"))
+            )
+            .put(
+                "note",
+                "Kalibrasi hanya oleh pengguna di tab Kalibrasi (deteksi otomatis hanya saran, konfirmasi wajib). " +
+                    "Kontrol not_calibrated tidak akan ditebak koordinatnya. Simpan profil per aplikasi+orientasi dari tab Kalibrasi."
+            )
+        return textToolResult(payload.toString(2), isError = false)
+    }
+
+    /**
+     * press: ketuk kontrol generik terkalibrasi berdasarkan nama.
+     * Slider menerima value 0..1. Nama terlarang selalu diblokir;
+     * belum terkalibrasi = status not_calibrated tanpa tebakan.
+     */
+    private suspend fun handlePress(args: JSONObject): JSONObject {
+        val name = args.optString("name", args.optString("control", "")).trim().lowercase()
+        if (name.isEmpty()) {
+            return textToolResult("DITOLAK: sertakan 'name' kontrol. Lihat list_controls.", isError = true)
+        }
+        if (SafetyGuard.isLabelForbidden(name)) {
+            return textToolResult(
+                JSONObject().put("status", "blocked").put("name", name)
+                    .put("message", "DIBLOKIR: '$name' termasuk tombol terlarang (Submit/Go Back/Sampah/Toko/berbayar tidak pernah diketuk agent).")
+                    .toString(),
+                isError = true
+            )
+        }
+        val (cal, profileStatus) = effectiveCalibration()
+        if (!cal.confirmedByUser) {
+            return textToolResult(
+                JSONObject().put("status", "not_calibrated").put("name", name)
+                    .put("message", "Kalibrasi belum dikonfirmasi pengguna.")
+                    .toString(),
+                isError = true
+            )
+        }
+        val control = controlDefs(cal).firstOrNull { it.name == name }
+            ?: return textToolResult(
+                JSONObject().put("status", "unknown_control").put("name", name)
+                    .put("message", "Kontrol '$name' tidak dikenal. Lihat list_controls.")
+                    .toString(),
+                isError = true
+            )
+        if (!control.calibrated) {
+            return textToolResult(
+                JSONObject().put("status", "not_calibrated").put("name", name)
+                    .put("profileStatus", profileStatus)
+                    .put("message", "Kontrol '$name' belum terkalibrasi untuk aplikasi/orientasi ini. ${control.hint} Koordinat tidak ditebak.")
+                    .toString(),
+                isError = true
+            )
+        }
+        val point = when (control.kind) {
+            "slider" -> sliderPointForValue(
+                control.rect!!,
+                args.optDouble("value", 0.5).toFloat().coerceIn(0f, 1f)
+            )
+            "palette", "sv_box", "indicator" -> return textToolResult(
+                JSONObject().put("status", "not_pressable").put("name", name)
+                    .put("message", "'$name' bukan tombol: pakai set_color untuk palet/hue/SV; indikator hanya dibaca untuk verifikasi.")
+                    .toString(),
+                isError = true
+            )
+            else -> control.point!!
+        }
+        val verdict = SafetyGuard.checkToolTap(point, cal, toolName = name)
+        if (verdict is SafetyVerdict.Blocked) {
+            return textToolResult("DIBLOKIR SafetyGuard: ${verdict.reason}", isError = true)
+        }
+        val res = host.tapNormalizedPoint(point, name)
+        return if (res.isFailure) {
+            textToolResult("Gagal menekan '$name': ${res.exceptionOrNull()?.message}", isError = true)
+        } else {
+            textToolResult(
+                JSONObject().put("status", "pressed").put("name", name)
+                    .put("profileStatus", profileStatus)
+                    .put("message", res.getOrThrow()).toString(),
+                isError = false
+            )
+        }
+    }
+
+    /** Ambil pixel screenshot layar penuh; null bila gagal (jujur, tidak mengarang). */
+    private suspend fun capturePixels(): Triple<IntArray, Int, Int>? {
+        val capture = host.captureScreenPng(cropCanvas = false)
+        if (capture.isFailure) return null
+        val frame = capture.getOrThrow()
+        val bmp = try {
+            android.graphics.BitmapFactory.decodeByteArray(frame.pngBytes, 0, frame.pngBytes.size)
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val pixels = IntArray(bmp.width * bmp.height)
+        bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+        val result = Triple(pixels, bmp.width, bmp.height)
+        bmp.recycle()
+        return result
+    }
+
+    /**
+     * set_color(hex): agent cukup menyebut warna, aplikasi yang mencari.
+     * Urutan strategi dari area TERKALIBRASI pengguna:
+     * 1) palet kotak warna: buka panel, baca pixel tiap kotak, ketuk terdekat;
+     * 2) slider hue + kotak SV: hitung titik ketuk dari HSV;
+     * 3) input hex bila ada.
+     * Lalu tutup panel dan verifikasi pixel indikator warna aktif;
+     * meleset jauh = status failed, agent jangan lanjut menggambar.
+     */
+    private suspend fun handleSetColor(args: JSONObject): JSONObject {
+        val hexRaw = args.optString("hex", args.optString("color", "")).trim()
+        val target = com.example.composition.ColorPickerMath.parseHex(hexRaw)
+            ?: return textToolResult(
+                "DITOLAK: hex '$hexRaw' tidak valid. Contoh set_color {\"hex\":\"#8B5A2B\"}",
+                isError = true
+            )
+        val (cal, profileStatus) = effectiveCalibration()
+        if (!cal.confirmedByUser) {
+            return textToolResult(
+                JSONObject().put("status", "not_calibrated").put("hex", target.toHex())
+                    .put("message", "Kalibrasi belum dikonfirmasi pengguna.").toString(),
+                isError = true
+            )
+        }
+        val hasPalette = cal.colorPalette != null
+        val hasHueSv = cal.hueSlider != null && cal.svBox != null
+        val hasHex = cal.hexInput != null
+        if (!hasPalette && !hasHueSv && !hasHex) {
+            return textToolResult(
+                JSONObject().put("status", "not_calibrated").put("hex", target.toHex())
+                    .put("profileStatus", profileStatus)
+                    .put(
+                        "message",
+                        "Belum ada area warna terkalibrasi untuk aplikasi/orientasi ini. Minta pengguna menandai salah satu di tab Kalibrasi: " +
+                            "Palet Warna, atau Slider Hue + Kotak Gelap-Terang, atau Input Hex; plus Indikator Warna untuk verifikasi. Koordinat tidak ditebak."
+                    )
+                    .toString(),
+                isError = true
+            )
+        }
+
+        suspend fun tapChecked(point: com.example.domain.NormalizedPoint, label: String): String? {
+            val verdict = SafetyGuard.checkToolTap(point, cal, toolName = label)
+            if (verdict is SafetyVerdict.Blocked) return "DIBLOKIR SafetyGuard: ${verdict.reason}"
+            val res = host.tapNormalizedPoint(point, label)
+            return if (res.isFailure) res.exceptionOrNull()?.message ?: "gagal mengetuk $label" else null
+        }
+
+        // Buka panel warna bila marker-nya ada.
+        var panelOpened = false
+        if (cal.colorPanel != null) {
+            tapChecked(cal.colorPanel, "color_panel")?.let {
+                return textToolResult(
+                    JSONObject().put("status", "failed").put("hex", target.toHex())
+                        .put("message", "Gagal membuka panel warna: $it").toString(),
+                    isError = true
+                )
+            }
+            panelOpened = true
+            kotlinx.coroutines.delay(500)
+        }
+
+        var strategy = ""
+        var chosenHex: String? = null
+        var failure: String? = null
+        when {
+            hasPalette -> {
+                strategy = "palette"
+                val palette = cal.colorPalette!!
+                val shot = capturePixels()
+                if (shot == null) {
+                    failure = "gagal membaca pixel palet dari screenshot; warna tidak dipilih asal"
+                } else {
+                    val (pixels, w, h) = shot
+                    val cols = cal.paletteCols.coerceIn(1, 32)
+                    val rows = cal.paletteRows.coerceIn(1, 32)
+                    val centers = (0 until rows).flatMap { row ->
+                        (0 until cols).map { col ->
+                            com.example.composition.ColorPickerMath.paletteCellCenter(palette, cols, rows, col, row)
+                        }
+                    }
+                    val colors = centers.map { c ->
+                        com.example.composition.ColorPickerMath.sampleAverage(pixels, w, h, c.x, c.y)
+                            ?: com.example.composition.ColorPickerMath.Rgb(0, 0, 0)
+                    }
+                    val idx = com.example.composition.ColorPickerMath.nearestIndex(target, colors)
+                    chosenHex = colors[idx].toHex()
+                    failure = tapChecked(centers[idx], "color_palette")
+                    if (failure == null) kotlinx.coroutines.delay(400)
+                }
+            }
+            hasHueSv -> {
+                strategy = "hue_sv"
+                val (hue, sat, value) = com.example.composition.ColorPickerMath.toHsv(target)
+                failure = tapChecked(
+                    com.example.composition.ColorPickerMath.huePoint(cal.hueSlider!!, hue),
+                    "hue_slider"
+                )
+                if (failure == null) {
+                    kotlinx.coroutines.delay(350)
+                    failure = tapChecked(
+                        com.example.composition.ColorPickerMath.svPoint(cal.svBox!!, sat, value),
+                        "sv_box"
+                    )
+                }
+                if (failure == null) kotlinx.coroutines.delay(400)
+            }
+            else -> {
+                strategy = "hex_input"
+                val res = host.setTextAtPoint(cal.hexInput!!, target.toHex())
+                if (res.isFailure) {
+                    failure = res.exceptionOrNull()?.message ?: "gagal mengisi input hex"
+                } else {
+                    kotlinx.coroutines.delay(400)
+                }
+            }
+        }
+
+        // Tutup panel lagi (ketuk tombol panel yang sama) sebelum verifikasi.
+        if (panelOpened && cal.colorPanel != null) {
+            tapChecked(cal.colorPanel, "color_panel")
+            kotlinx.coroutines.delay(450)
+        }
+        if (failure != null) {
+            return textToolResult(
+                JSONObject().put("status", "failed").put("hex", target.toHex())
+                    .put("strategy", strategy).put("profileStatus", profileStatus)
+                    .put("message", "set_color gagal di strategi $strategy: $failure. Jangan lanjut menggambar sebelum warna benar.")
+                    .toString(),
+                isError = true
+            )
+        }
+
+        // Verifikasi pixel indikator warna aktif.
+        val indicator = cal.colorIndicator
+        if (indicator == null) {
+            return textToolResult(
+                JSONObject().put("status", "unverified").put("hex", target.toHex())
+                    .put("strategy", strategy).put("chosenHex", chosenHex ?: JSONObject.NULL)
+                    .put("profileStatus", profileStatus)
+                    .put(
+                        "message",
+                        "Warna dipilih via $strategy, tapi indikator warna belum terkalibrasi jadi tidak terverifikasi. " +
+                            "Tandai Indikator Warna di tab Kalibrasi agar set_color berikutnya terverifikasi pixel."
+                    )
+                    .toString(),
+                isError = false
+            )
+        }
+        val shot = capturePixels()
+        val actual = shot?.let { (pixels, w, h) ->
+            com.example.composition.ColorPickerMath.sampleAverage(pixels, w, h, indicator.x, indicator.y)
+        }
+        if (actual == null) {
+            return textToolResult(
+                JSONObject().put("status", "failed").put("hex", target.toHex())
+                    .put("strategy", strategy)
+                    .put("message", "Verifikasi indikator gagal: screenshot tidak terbaca. Jangan lanjut menggambar.")
+                    .toString(),
+                isError = true
+            )
+        }
+        val dist = com.example.composition.ColorPickerMath.distance(target, actual)
+        val ok = com.example.composition.ColorPickerMath.isCloseEnough(target, actual)
+        return textToolResult(
+            JSONObject()
+                .put("status", if (ok) "verified" else "failed")
+                .put("hex", target.toHex())
+                .put("strategy", strategy)
+                .put("chosenHex", chosenHex ?: JSONObject.NULL)
+                .put("indicatorHex", actual.toHex())
+                .put("distance", dist)
+                .put("profileStatus", profileStatus)
+                .put(
+                    "message",
+                    if (ok) "Warna aktif terverifikasi ${actual.toHex()} (jarak ${"%.1f".format(dist)} dari ${target.toHex()}) via $strategy."
+                    else "Warna aktif ${actual.toHex()} meleset jauh dari ${target.toHex()} (jarak ${"%.1f".format(dist)}). FAILED: jangan lanjut menggambar; periksa kalibrasi palet/panel."
+                )
+                .toString(),
+            isError = !ok
         )
     }
 

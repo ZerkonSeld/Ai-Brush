@@ -303,6 +303,8 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
                 "colorPanel" -> st.calibration.copy(colorPanel = clamped, confirmedByUser = false)
                 "blackColor" -> st.calibration.copy(blackColor = clamped, confirmedByUser = false)
                 "undoButton" -> st.calibration.copy(undoButton = clamped, confirmedByUser = false)
+                "hexInput" -> st.calibration.copy(hexInput = clamped, confirmedByUser = false)
+                "colorIndicator" -> st.calibration.copy(colorIndicator = clamped, confirmedByUser = false)
                 else -> st.calibration
             }
             st.copy(calibration = updated)
@@ -323,6 +325,9 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
             val updated = when (kind) {
                 "sizeSlider" -> st.calibration.copy(sizeSlider = clamped, confirmedByUser = false)
                 "opacitySlider" -> st.calibration.copy(opacitySlider = clamped, confirmedByUser = false)
+                "colorPalette" -> st.calibration.copy(colorPalette = clamped, confirmedByUser = false)
+                "hueSlider" -> st.calibration.copy(hueSlider = clamped, confirmedByUser = false)
+                "svBox" -> st.calibration.copy(svBox = clamped, confirmedByUser = false)
                 else -> st.calibration
             }
             st.copy(calibration = updated)
@@ -377,6 +382,14 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
         }
         val confirmed = cur.copy(confirmedByUser = true)
         prefs.saveConfirmedCalibration(confirmed)
+        // Profil per aplikasi+orientasi: hanya dari kalibrasi terkonfirmasi
+        // pengguna untuk aplikasi foreground terakhir yang diketahui.
+        com.example.execution.ExecutionBus.foregroundPackage?.let { pkg ->
+            prefs.saveCalibrationProfile(
+                confirmed, pkg,
+                com.example.execution.ExecutionBus.currentOrientation()
+            )
+        }
         ExecutionBus.syncCalibration(confirmed)
         _uiState.update {
             it.copy(

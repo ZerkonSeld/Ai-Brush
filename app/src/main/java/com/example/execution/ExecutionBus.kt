@@ -86,6 +86,31 @@ object ExecutionBus {
     private var chatStoreFile: java.io.File? = null
 
     @Volatile
+    var foregroundPackage: String? = null
+        private set
+
+    @Volatile
+    var foregroundChangedAtMs: Long = 0L
+        private set
+
+    @Volatile
+    private var appContext: android.content.Context? = null
+
+    /** Catat package foreground (dari Accessibility event); perubahan memicu jeda aman. */
+    fun noteForegroundPackage(pkg: String) {
+        if (foregroundPackage != pkg) {
+            foregroundPackage = pkg
+            foregroundChangedAtMs = System.currentTimeMillis()
+        }
+    }
+
+    fun currentOrientation(): String {
+        val ctx = appContext ?: return "portrait"
+        val metrics = ctx.resources.displayMetrics
+        return if (metrics.widthPixels > metrics.heightPixels) "landscape" else "portrait"
+    }
+
+    @Volatile
     private var chatPersistenceLoaded = false
 
     /**
@@ -94,6 +119,7 @@ object ExecutionBus {
      * karena crash/update/proses dibunuh sebelum agent sempat membaca.
      */
     fun initChatPersistence(context: android.content.Context) {
+        appContext = context.applicationContext
         // Panduan template juga dimuat sekali dari disk agar agent tetap bisa
         // membacanya sesudah crash/update tanpa pengguna menempel ulang.
         if (templateGuideFile == null) {
@@ -247,6 +273,26 @@ object ExecutionBus {
             this@ExecutionBus.markUserMessagesReadByAgent(upToId, agentName)
 
         override fun getTemplateGuide(): com.example.composition.TemplateGuide? = _templateGuide.value
+
+        override fun getForegroundPackage(): String? = foregroundPackage
+
+        override fun getOrientation(): String = currentOrientation()
+
+        override fun getProfileCalibration(packageName: String, orientation: String): CalibrationMap? {
+            val ctx = appContext ?: return null
+            return com.example.data.LocalPreferences(ctx).loadCalibrationProfile(packageName, orientation)
+        }
+
+        override suspend fun setTextAtPoint(
+            point: com.example.domain.NormalizedPoint,
+            text: String
+        ): Result<String> {
+            val svc = activeService
+                ?: return Result.failure(IllegalStateException("Accessibility Service mati. Tidak bisa mengisi input hex."))
+            val ok = svc.setTextAtNormalized(point, text)
+            return if (ok) Result.success("Teks '$text' diisi ke input terkalibrasi.")
+            else Result.failure(IllegalStateException("Node input tidak ditemukan/tidak bisa diisi di titik hex terkalibrasi."))
+        }
     }
 
     fun attachService(service: AiBrushAccessibilityService) {

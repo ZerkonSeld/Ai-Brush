@@ -1502,4 +1502,110 @@ class ExampleRobolectricTest {
             "{\"coordinate_space\":\"pixel-acak\",\"strokes\":[{\"region\":\"x\",\"targetValue\":0.8,\"directionDeg\":90,\"reason\":\"salah ruang\",\"points\":[[1,1],[2,2]]}]}"))!!
         assertTrue("bad=$bad", bad.contains("coordinate_space"))
     }
+
+    @Test
+    fun `fase2 list_controls press set_color palet hue profil dan not_calibrated`() = runTest {
+        // Screenshot sintetis 200x200: kiri cokelat #8B5A2B, kanan biru.
+        val bmp = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 200) for (x in 0 until 200) {
+            bmp.setPixel(x, y, if (x < 100) android.graphics.Color.rgb(0x8B, 0x5A, 0x2B)
+            else android.graphics.Color.rgb(0x22, 0x44, 0xCC))
+        }
+        val png = java.io.ByteArrayOutputStream().also {
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+
+        var calibration = CalibrationMap(
+            canvas = NormalizedRect(0f, 0f, 1f, 0.8f), confirmedByUser = true,
+            pencil = NormalizedPoint(0.1f, 0.9f),
+            colorPanel = NormalizedPoint(0.2f, 0.9f),
+            colorPalette = NormalizedRect(0f, 0f, 1f, 1f), paletteCols = 2, paletteRows = 1,
+            colorIndicator = NormalizedPoint(0.25f, 0.5f)
+        )
+        val profileCal = calibration.copy(
+            pencil = NormalizedPoint(0.33f, 0.9f),
+            profilePackage = "com.roblox.client", profileOrientation = "landscape"
+        )
+        val taps = mutableListOf<Pair<NormalizedPoint, String>>()
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = calibration
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.success(com.example.mcp.CapturedFrame(png, 200, 200, "full", 0f))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String): Result<String> {
+                taps += point to toolName
+                return Result.success("ok")
+            }
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String) =
+                Result.success("ok")
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+            override fun getForegroundPackage() = "com.roblox.client"
+            override fun getOrientation() = "landscape"
+            override fun getProfileCalibration(packageName: String, orientation: String) =
+                if (packageName == "com.roblox.client" && orientation == "landscape") profileCal else null
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        fun call(name: String, args: String) =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}"
+
+        // list_controls: profil per package+landscape dipakai, status jujur.
+        val list = engine.handleJsonRpc(call("list_controls", "{}"))!!
+        assertTrue("list=$list", list.contains("profile:com.roblox.client/landscape"))
+        assertTrue("list=$list", list.contains("color_palette"))
+        assertTrue("list=$list", list.contains("not_calibrated"))
+
+        // press pencil memakai titik profil; submit diblokir keras; undo belum terkalibrasi.
+        val press = engine.handleJsonRpc(call("press", "{\"name\":\"pencil\"}"))!!
+        assertTrue("press=$press", press.contains("pressed"))
+        assertEquals(0.33f, taps.last { it.second == "pencil" }.first.x, 0.01f)
+        val blocked = engine.handleJsonRpc(call("press", "{\"name\":\"submit\"}"))!!
+        assertTrue("blocked=$blocked", blocked.contains("blocked"))
+        val notCal = engine.handleJsonRpc(call("press", "{\"name\":\"undo\"}"))!!
+        assertTrue("notCal=$notCal", notCal.contains("not_calibrated"))
+
+        // set_color palet: kotak cokelat terdekat diketuk, indikator terverifikasi.
+        taps.clear()
+        val color = engine.handleJsonRpc(call("set_color", "{\"hex\":\"#8B5A2B\"}"))!!
+        assertTrue("color=$color", color.contains("verified"))
+        assertTrue("color=$color", color.contains("palette"))
+        val paletteTap = taps.firstOrNull { it.second == "color_palette" }?.first
+        assertNotNull("taps=$taps", paletteTap)
+        assertEquals(0.25f, paletteTap!!.x, 0.01f)
+
+        // NEGATIVE hex tidak valid + belum terkalibrasi: jujur, tanpa tebakan.
+        val badHex = engine.handleJsonRpc(call("set_color", "{\"hex\":\"cokelat\"}"))!!
+        assertTrue("badHex=$badHex", badHex.contains("tidak valid"))
+        calibration = CalibrationMap(canvas = NormalizedRect(0f, 0f, 1f, 1f), confirmedByUser = true)
+        // Profil masih ada untuk package ini, jadi pakai host tanpa profil:
+        val hostNoProfile = object : com.example.mcp.McpHostBridge by host {
+            override fun getCalibration() = calibration
+            override fun getProfileCalibration(packageName: String, orientation: String): CalibrationMap? = null
+        }
+        val noCal = com.example.mcp.McpBridgeEngine(hostNoProfile)
+            .handleJsonRpc(call("set_color", "{\"hex\":\"#8B5A2B\"}"))!!
+        assertTrue("noCal=$noCal", noCal.contains("not_calibrated"))
+
+        // Matematika hue/SV murni.
+        val math = com.example.composition.ColorPickerMath
+        val rgb = math.parseHex("#8B5A2B")!!
+        val (hue, sat, value) = math.toHsv(rgb)
+        assertTrue("hue=$hue", hue in 20f..35f)
+        val huePt = math.huePoint(NormalizedRect(0f, 0f, 1f, 0.1f), hue)
+        assertEquals(hue / 360f, huePt.x, 0.01f)
+        val svPt = math.svPoint(NormalizedRect(0f, 0f, 1f, 1f), sat, value)
+        assertEquals(sat, svPt.x, 0.01f)
+        assertEquals(1f - value, svPt.y, 0.01f)
+        assertTrue(math.isCloseEnough(rgb, rgb))
+        assertTrue(!math.isCloseEnough(rgb, math.Rgb(0, 0, 255)))
+
+        val tools = engine.handleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
+        )!!
+        assertTrue(tools.contains("list_controls"))
+        assertTrue(tools.contains("set_color"))
+        assertTrue(tools.contains("press"))
+    }
 }

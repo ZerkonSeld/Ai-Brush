@@ -148,7 +148,49 @@ class AiBrushAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Tidak membaca isi/teks game atau memori; piksel layar saja.
+        // Hanya package foreground yang dicatat (untuk profil kalibrasi per
+        // aplikasi + jeda saat aplikasi berubah). Isi/teks game tidak dibaca.
+        val pkg = event?.packageName?.toString()
+        if (!pkg.isNullOrBlank() && pkg != packageName) {
+            ExecutionBus.noteForegroundPackage(pkg)
+        }
+    }
+
+    /** Ketuk titik input lalu isi teks via node editable yang fokus. */
+    suspend fun setTextAtNormalized(point: com.example.domain.NormalizedPoint, text: String): Boolean {
+        if (!dispatchTapAtNormalized(point)) return false
+        kotlinx.coroutines.delay(450)
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
+        val target = focused ?: findEditableNode(root)
+        if (target == null) return false
+        val args = android.os.Bundle().apply {
+            putCharSequence(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                text
+            )
+        }
+        val ok = target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (ok) {
+            kotlinx.coroutines.delay(250)
+            // Enter untuk menerapkan (bila node mendukung IME enter / klik).
+            try {
+                target.performAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            } catch (_: Exception) {
+            }
+        }
+        return ok
+    }
+
+    private fun findEditableNode(
+        node: android.view.accessibility.AccessibilityNodeInfo
+    ): android.view.accessibility.AccessibilityNodeInfo? {
+        if (node.isEditable) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            findEditableNode(child)?.let { return it }
+        }
+        return null
     }
 
     override fun onInterrupt() {

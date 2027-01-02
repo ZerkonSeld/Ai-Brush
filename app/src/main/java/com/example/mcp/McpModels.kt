@@ -187,6 +187,15 @@ interface McpHostBridge {
     fun markUserMessagesReadByAgent(upToId: Int, agentName: String = "agent") {}
     /** Panduan template gambar acuan aktif (value map + flow), null bila belum ditempel. */
     fun getTemplateGuide(): com.example.composition.TemplateGuide? = null
+    /** Package aplikasi foreground terakhir (bukan AI Brush sendiri), null bila belum diketahui. */
+    fun getForegroundPackage(): String? = null
+    /** Orientasi layar saat ini: "portrait" / "landscape". */
+    fun getOrientation(): String = "portrait"
+    /** Profil kalibrasi terkonfirmasi pengguna untuk package+orientasi, null bila belum ada. */
+    fun getProfileCalibration(packageName: String, orientation: String): CalibrationMap? = null
+    /** Ketuk titik lalu isi teks (input hex). Default jujur gagal bila host tidak mendukung. */
+    suspend fun setTextAtPoint(point: com.example.domain.NormalizedPoint, text: String): Result<String> =
+        Result.failure(IllegalStateException("Input teks tidak didukung host ini."))
 }
 
 /** Definisi tool MCP resmi (JSON Schema) untuk host Vision AI eksternal. */
@@ -450,6 +459,34 @@ object McpToolDefinitions {
                     properties = JSONObject()
                         .put("count", JSONObject().put("type", "integer").put("description", "Jumlah ketuk undo 1..10 (default 1).")),
                     required = emptyList()
+                )
+            )
+
+            put(
+                tool(
+                    name = "list_controls",
+                    description = "Daftar kontrol generik aplikasi target (pencil/color_panel/black_color/size_slider/opacity_slider/undo/color_palette/hue_slider/sv_box/hex_input/color_indicator) beserta status calibrated/not_calibrated untuk package foreground + orientasi saat ini. Kalibrasi HANYA oleh pengguna; deteksi otomatis hanya saran, konfirmasi pengguna wajib. Kontrol not_calibrated tidak ditebak koordinatnya.",
+                    properties = JSONObject(),
+                    required = emptyList()
+                )
+            )
+            put(
+                tool(
+                    name = "press",
+                    description = "Tekan kontrol generik terkalibrasi berdasarkan nama (lihat list_controls). Slider menerima value 0..1. Nama terlarang (submit/go_back/trash/shop/paid) selalu diblokir keras. Belum terkalibrasi = status not_calibrated, koordinat tidak ditebak. Contoh: {\"name\":\"pencil\"} atau {\"name\":\"size_slider\",\"value\":0.1}",
+                    properties = JSONObject()
+                        .put("name", JSONObject().put("type", "string").put("description", "Nama kontrol, mis. pencil, undo, color_panel, size_slider"))
+                        .put("value", JSONObject().put("type", "number").put("description", "Nilai slider 0..1 (hanya kontrol slider)")),
+                    required = listOf("name")
+                )
+            )
+            put(
+                tool(
+                    name = "set_color",
+                    description = "Atur warna brush dari hex; agent cukup memanggil set_color {\"hex\":\"#8B5A2B\"}. Aplikasi mencari sendiri dari area TERKALIBRASI pengguna: palet kotak warna siap pakai (baca pixel tiap kotak, pilih terdekat), atau slider hue + kotak gelap-terang SV (hitung titik ketuk HSV), atau input hex bila ada. Alur: buka panel, pilih, tutup, verifikasi pixel indikator warna aktif; meleset jauh = status failed dan JANGAN lanjut menggambar. Belum terkalibrasi = not_calibrated, tidak ada tebakan koordinat.",
+                    properties = JSONObject()
+                        .put("hex", JSONObject().put("type", "string").put("description", "Warna hex, mis. #8B5A2B")),
+                    required = listOf("hex")
                 )
             )
             put(
