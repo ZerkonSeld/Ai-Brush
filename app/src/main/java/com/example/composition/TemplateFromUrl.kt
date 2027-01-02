@@ -104,6 +104,9 @@ object TemplateFromUrl {
         if (bytes.size > MAX_BYTES) {
             return Result.failure(IllegalArgumentException("Gambar terlalu besar: ${bytes.size} byte (batas $MAX_BYTES)."))
         }
+        if (!hasImageMagic(bytes)) {
+            return Result.failure(IllegalArgumentException("Isi link bukan file gambar (PNG/JPEG/WebP/GIF/BMP)."))
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
@@ -145,6 +148,17 @@ object TemplateFromUrl {
                 finalUrl = finalUrl
             )
         )
+    }
+
+    /** Magic bytes format gambar yang didukung; halaman HTML/teks ditolak sebelum decode. */
+    fun hasImageMagic(b: ByteArray): Boolean {
+        fun starts(vararg v: Int) = b.size >= v.size && v.indices.all { (b[it].toInt() and 0xFF) == v[it] }
+        return starts(0x89, 0x50, 0x4E, 0x47) || // PNG
+            starts(0xFF, 0xD8, 0xFF) || // JPEG
+            starts(0x47, 0x49, 0x46, 0x38) || // GIF8
+            starts(0x42, 0x4D) || // BMP
+            (b.size >= 12 && String(b, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                String(b, 8, 4, Charsets.US_ASCII) == "WEBP")
     }
 
     private fun scaleDown(raw: Bitmap, maxSide: Int): Bitmap {
