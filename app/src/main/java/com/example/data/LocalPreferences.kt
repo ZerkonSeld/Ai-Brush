@@ -30,13 +30,23 @@ class LocalPreferences(context: Context) {
             .apply()
     }
 
-    fun loadMcpFunnelConfig(): McpFunnelConfig = McpFunnelConfig(
-        enabled = prefs.getBoolean(KEY_MCP_FUNNEL_ENABLED, false),
-        publicBaseUrl = prefs.getString(KEY_MCP_FUNNEL_URL, "") ?: "",
-        authToken = prefs.getString(KEY_MCP_AUTH_TOKEN, "") ?: "",
-        nodeHostname = prefs.getString(KEY_MCP_NODE_HOSTNAME, McpFunnelConfig.DEFAULT_NODE_HOSTNAME)
-            ?: McpFunnelConfig.DEFAULT_NODE_HOSTNAME
-    )
+    fun loadMcpFunnelConfig(): McpFunnelConfig {
+        val loaded = McpFunnelConfig(
+            enabled = prefs.getBoolean(KEY_MCP_FUNNEL_ENABLED, false),
+            publicBaseUrl = prefs.getString(KEY_MCP_FUNNEL_URL, "") ?: "",
+            authToken = prefs.getString(KEY_MCP_AUTH_TOKEN, "") ?: "",
+            nodeHostname = prefs.getString(KEY_MCP_NODE_HOSTNAME, McpFunnelConfig.DEFAULT_NODE_HOSTNAME)
+                ?: McpFunnelConfig.DEFAULT_NODE_HOSTNAME
+        )
+        // Migrasi hostname/origin mati (node-1, node-brush-1) sekali saat load
+        // dan simpan hasil migrasinya agar endpoint lama tidak hidup lagi.
+        val migrated = loaded.copy(
+            nodeHostname = loaded.normalizedHostname,
+            publicBaseUrl = loaded.normalizedOrigin ?: loaded.publicBaseUrl
+        )
+        if (migrated != loaded) saveMcpFunnelConfig(migrated)
+        return migrated
+    }
 
     fun saveMcpFunnelConfig(config: McpFunnelConfig) {
         prefs.edit()

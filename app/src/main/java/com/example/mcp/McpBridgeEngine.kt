@@ -61,7 +61,7 @@ class McpBridgeEngine(
                         "serverInfo",
                         JSONObject()
                             .put("name", "ai-brush-mcp")
-                            .put("version", "1.8.2")
+                            .put("version", "1.8.3")
                     )
                     .put(
                         "instructions",

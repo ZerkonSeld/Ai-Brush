@@ -591,6 +591,27 @@ class ExampleRobolectricTest {
                 "https://node-brush.tail1234.ts.net",
                 com.example.mcp.McpFunnelConfig.normalizeTailscaleOrigin("https://node-brush.tail1234.ts.net")
             )
+            // Suffix duplikat node-brush-1 tidak resolve di HP: hostname dan
+            // origin tersimpan dimigrasi ke node-brush, tailnet dipertahankan.
+            assertEquals(
+                "node-brush",
+                com.example.mcp.McpFunnelConfig(nodeHostname = "node-brush-1").normalizedHostname
+            )
+            assertEquals(
+                "node-brush",
+                com.example.mcp.McpFunnelConfig(nodeHostname = "node-brush-12").normalizedHostname
+            )
+            assertEquals(
+                "https://node-brush.tail051a28.ts.net",
+                com.example.mcp.McpFunnelConfig.normalizeTailscaleOrigin(
+                    "https://node-brush-1.tail051a28.ts.net"
+                )
+            )
+            // Hostname pilihan pengguna lain tidak ikut dimigrasi.
+            assertEquals(
+                "node-brushku",
+                com.example.mcp.McpFunnelConfig(nodeHostname = "node-brushku").normalizedHostname
+            )
             // URL login browser ditangkap dari output CLI / AuthURL status.
             assertEquals(
                 "https://login.tailscale.com/a/abc123XYZ_-",
@@ -1953,7 +1974,7 @@ class ExampleRobolectricTest {
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
         )!!
         assertTrue(init.contains("listChanged"))
-        assertTrue(init.contains("1.8.2"))
+        assertTrue(init.contains("1.8.3"))
         val list = engine.handleJsonRpc(
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
         )!!

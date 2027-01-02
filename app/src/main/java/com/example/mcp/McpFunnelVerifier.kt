@@ -73,8 +73,17 @@ object McpFunnelVerifier {
                 parseHealthResponse(body)
             }
         } catch (e: Exception) {
+            val dnsDead = e is java.net.UnknownHostException ||
+                (e.message?.contains("Unable to resolve host", ignoreCase = true) == true)
             return@withContext McpFunnelVerifyState.Failed(
-                "Tidak bisa menjangkau $healthUrl: ${e.message ?: e.javaClass.simpleName}"
+                if (dnsDead) {
+                    "Hostname funnel tidak terdaftar/tidak resolve: $healthUrl. " +
+                        "Hostname suffix duplikat (mis. node-brush-1) sudah dimigrasi ke " +
+                        "${McpFunnelConfig.DEFAULT_NODE_HOSTNAME}; matikan lalu nyalakan Funnel " +
+                        "agar node terdaftar ulang dengan hostname yang benar, lalu cek lagi."
+                } else {
+                    "Tidak bisa menjangkau $healthUrl: ${e.message ?: e.javaClass.simpleName}"
+                }
             )
         }
 

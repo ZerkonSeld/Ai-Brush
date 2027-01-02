@@ -19,9 +19,7 @@ data class McpFunnelConfig(
     val normalizedHostname: String
         get() {
             val clean = sanitizeHostname(nodeHostname) ?: return DEFAULT_NODE_HOSTNAME
-            // "node-1" adalah default lama yang bentrok dengan node 9Router pemilik;
-            // migrasi otomatis ke hostname unik AI Brush.
-            return if (clean == LEGACY_NODE_HOSTNAME) DEFAULT_NODE_HOSTNAME else clean
+            return migrateHostname(clean)
         }
 
     /** URL origin HTTPS tervalidasi (mis. https://node-1.tail1234.ts.net) atau null jika tidak valid/kosong. */
@@ -66,6 +64,21 @@ data class McpFunnelConfig(
         private val HOSTNAME_REGEX = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
         private val secureRandom = SecureRandom()
 
+        /**
+         * Migrasi hostname tersimpan yang mati/bentrok:
+         * - "node-1" default lama bentrok node 9Router -> node-brush.
+         * - "node-brush-1"/"node-brush-<angka>" suffix duplikat dari Tailscale saat
+         *   node-brush sudah terdaftar; endpoint suffix itu tidak resolve di HP
+         *   pemilik (cek /health gagal Unable to resolve host), jadi dimigrasi
+         *   kembali ke node-brush yang benar-benar terdaftar.
+         */
+        fun migrateHostname(clean: String): String = when {
+            clean == LEGACY_NODE_HOSTNAME -> DEFAULT_NODE_HOSTNAME
+            clean.matches(Regex("^" + Regex.escape(DEFAULT_NODE_HOSTNAME) + "-[0-9]+$")) ->
+                DEFAULT_NODE_HOSTNAME
+            else -> clean
+        }
+
         fun sanitizeHostname(raw: String): String? {
             val clean = raw.trim().lowercase()
             if (clean.isEmpty() || clean.length > 63) return null
@@ -105,6 +118,12 @@ data class McpFunnelConfig(
             if (!host.endsWith(".ts.net") || host.length <= ".ts.net".length) return null
             // Origin lama node-1 menunjuk node 9Router, bukan AI Brush — abaikan.
             if (host.startsWith("$LEGACY_NODE_HOSTNAME.")) return null
+            // Origin suffix duplikat node-brush-<angka> tidak resolve: migrasi
+            // label pertamanya ke node-brush, tailnet-nya dipertahankan.
+            val migratedHost = host.replaceFirst(
+                Regex("^" + Regex.escape(DEFAULT_NODE_HOSTNAME) + "-[0-9]+(?=\.)"),
+                DEFAULT_NODE_HOSTNAME
+            )
             if (!host.matches(Regex("^[a-z0-9.-]+$")) || host.contains("..")) return null
             val path = uri.path.orEmpty()
             if (path.isNotEmpty() && path != "/") return null
@@ -114,7 +133,7 @@ data class McpFunnelConfig(
             } else {
                 ""
             }
-            return "https://$host$portPart"
+            return "https://$migratedHost$portPart"
         }
     }
 }

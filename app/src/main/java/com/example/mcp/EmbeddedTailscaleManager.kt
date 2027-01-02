@@ -128,7 +128,9 @@ class EmbeddedTailscaleManager(
         authKey: String,
         mcpPort: Int
     ): Result<String> = withContext(Dispatchers.IO) {
-        val safeHost = McpFunnelConfig.sanitizeHostname(hostname)
+        // Hostname tersimpan node-brush-1/node-1 dimigrasi, bukan dipakai apa adanya.
+        val safeHost = McpFunnelConfig(nodeHostname = hostname).normalizedHostname
+            .takeIf { McpFunnelConfig.sanitizeHostname(hostname) != null }
             ?: return@withContext Result.failure(
                 IllegalArgumentException("Hostname tidak valid. Gunakan huruf kecil, angka, atau tanda '-' (mis. node-brush).")
             )
@@ -183,7 +185,12 @@ class EmbeddedTailscaleManager(
 
         val currentStatus = queryStatus(pair.cliFile)
         val alreadyRunning = currentStatus?.backendState == "Running"
-        if (!alreadyRunning) {
+        // Node jalan tapi terdaftar dengan nama lain (mis. suffix duplikat
+        // node-brush-1 yang tidak resolve): rename lewat up --hostname agar
+        // hostname terdaftar sama dengan yang diverifikasi funnel.
+        val registeredLabel = currentStatus?.dnsName?.substringBefore('.')
+        val needsRename = alreadyRunning && !registeredLabel.isNullOrBlank() && registeredLabel != safeHost
+        if (!alreadyRunning || needsRename) {
             // Tanpa auth key & tanpa state: login interaktif lewat browser.
             // URL login ditangkap dari output CLI / LocalAPI AuthURL dan ditampilkan di UI.
             val loginRes = bringNodeUp(pair.cliFile, safeHost, trimmedKey.ifEmpty { null })
@@ -203,11 +210,20 @@ class EmbeddedTailscaleManager(
         // Tunggu DNSName *.ts.net muncul. Login browser butuh waktu manusia: maks 180 detik.
         val waitAttempts = if (trimmedKey.isEmpty()) 180 else 25
         var readyStatus: EmbeddedNodeStatus? = null
+        var mismatchWaits = 0
         for (attempt in 0 until waitAttempts) {
             val st = queryStatus(pair.cliFile)
             if (st != null && st.backendState == "Running" && !st.dnsName.isNullOrBlank()) {
-                readyStatus = st
-                break
+                // Hanya terima hostname yang benar-benar diminta; suffix
+                // duplikat diberi waktu rename menyebar, lalu error jelas.
+                if (st.dnsName.substringBefore('.') == safeHost) {
+                    readyStatus = st
+                    break
+                }
+                if (++mismatchWaits > 15) {
+                    readyStatus = st
+                    break
+                }
             }
             if (st?.backendState == "NeedsLogin" || st?.backendState == "NeedsMachineAuth") {
                 val url = st.authUrl ?: _state.value.loginUrl
@@ -229,6 +245,22 @@ class EmbeddedTailscaleManager(
 
         val finalStatus = readyStatus ?: queryStatus(pair.cliFile)
         val dns = finalStatus?.dnsName
+        if (!dns.isNullOrBlank() && dns.substringBefore('.') != safeHost) {
+            val err = "Node terdaftar sebagai '${dns.substringBefore('.')}' bukan '$safeHost' " +
+                "(hostname bentrok dengan node lama). Endpoint suffix itu tidak dipakai. " +
+                "Pemulihan: hapus node lama '$safeHost'/'${dns.substringBefore('.')}' yang tidak dipakai " +
+                "di admin Tailscale, lalu nyalakan Funnel lagi; atau ganti Hostname Node di aplikasi."
+            _state.update {
+                it.copy(
+                    phase = EmbeddedTailscalePhase.ERROR,
+                    backendState = finalStatus.backendState,
+                    dnsName = dns,
+                    statusMessage = err,
+                    lastLogSnippet = readTailLogSnippet()
+                )
+            }
+            return@withContext Result.failure(IllegalStateException(err))
+        }
         if (dns.isNullOrBlank()) {
             val err = "Node '$safeHost' belum mendapat domain *.ts.net (BackendState=${finalStatus?.backendState ?: "?"})."
             _state.update {
