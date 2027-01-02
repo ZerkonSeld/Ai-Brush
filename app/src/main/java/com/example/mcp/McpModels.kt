@@ -185,6 +185,8 @@ interface McpHostBridge {
     fun getChatMessages(sinceId: Int = 0, limit: Int = 20): List<McpChatMessage> = emptyList()
     fun addAgentChatReply(agentName: String, message: String): McpChatMessage? = null
     fun markUserMessagesReadByAgent(upToId: Int, agentName: String = "agent") {}
+    /** Panduan template gambar acuan aktif (value map + flow), null bila belum ditempel. */
+    fun getTemplateGuide(): com.example.composition.TemplateGuide? = null
 }
 
 /** Definisi tool MCP resmi (JSON Schema) untuk host Vision AI eksternal. */
@@ -421,6 +423,14 @@ object McpToolDefinitions {
                             .put("description", "Daftar perintah stroke grid 50x50 yang akan disimulasikan.")
                     ),
                     required = listOf("strokes")
+                )
+            )
+            put(
+                tool(
+                    name = "get_template_guide",
+                    description = "Membaca panduan template dari gambar acuan yang ditempel pengguna di Studio (bukan jiplakan garis). Mengembalikan valueMapAscii 25x25 digit 0..9 (0=biarkan putih, 9=hitam pekat; sel kolom c baris r menutupi grid x c*2..c*2+2, y r*2..r*2+2), flowMapAscii arah arsir per sel ('-' mendatar, '|' tegak, '/' naik, '\\' turun, '.' jangan diarsir), regions dark/mid/keepWhite berkoordinat grid 0..50, langkah howToDraw, dan exampleStroke. Baca ini SEBELUM menggambar bila templateGuideActive, uji batch dengan simulate_strokes (error dihitung terhadap template ini), lalu draw_strokes mengikuti value+flow.",
+                    properties = JSONObject(),
+                    required = emptyList()
                 )
             )
             put(

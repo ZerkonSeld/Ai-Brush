@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.aibrush.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 18
-    versionName = "1.6.8"
+    versionCode = 19
+    versionName = "1.6.9"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

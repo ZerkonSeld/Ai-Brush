@@ -1106,4 +1106,94 @@ class ExampleRobolectricTest {
             com.example.execution.ExecutionBus.syncCalibration(originalCal)
         }
     }
+
+    @Test
+    fun `template guide value flow map mudah dibaca agent dan simulate memakai target template`() = runTest {
+        // Gambar acuan sintetis: separuh kiri hitam pekat, separuh kanan putih.
+        val w = 200; val h = 200
+        val argb = IntArray(w * h) { i ->
+            val x = i % w
+            if (x < w / 2) 0xFF101010.toInt() else 0xFFFFFFFF.toInt()
+        }
+        val field = com.example.composition.HighResField.fromArgb(argb, w, h)
+        val guide = com.example.composition.TemplateGuide.fromField(field, "Acuan tes")
+
+        // Value map: kiri gelap (digit tinggi), kanan terang (digit rendah).
+        val valueRows = guide.valueMapAscii()
+        assertEquals(25, valueRows.size)
+        assertTrue(valueRows.all { it.length == 25 })
+        val midRow = valueRows[12]
+        assertTrue("kiri harus gelap: $midRow", midRow[2] >= '7')
+        assertTrue("kanan harus terang: $midRow", midRow[22] <= '1')
+        // Flow map: kanan terang = '.' jangan diarsir.
+        val flowRows = guide.flowMapAscii()
+        assertEquals('.', flowRows[12][22])
+        // Regions: ada dark di kiri dan keepWhite di kanan.
+        val regs = guide.regions()
+        assertTrue(regs.any { it.optString("kind") == "dark" && it.getJSONObject("gridBox").getInt("minX") == 0 })
+        assertTrue(regs.any { it.optString("kind") == "keepWhite" && it.getJSONObject("gridBox").getInt("maxX") == 50 })
+
+        // Persistensi round-trip (selamat dari crash/update).
+        val restored = com.example.composition.TemplateGuide.fromPersistJson(guide.toPersistJson())
+        assertNotNull(restored)
+        assertEquals(guide.valueMapAscii(), restored!!.valueMapAscii())
+        val tmp = File.createTempFile("template_guide", ".json")
+        com.example.composition.TemplateGuide.save(tmp, guide)
+        assertEquals("Acuan tes", com.example.composition.TemplateGuide.load(tmp)?.name)
+        tmp.delete()
+
+        // Render PNG bukti value+flow.
+        val outDir = File("build/reports").apply { mkdirs() }
+        val pixels = guide.renderProofArgb(800, 400)
+        val bmp = Bitmap.createBitmap(pixels, 800, 400, Bitmap.Config.ARGB_8888)
+        val proof = File(outDir, "template_guide_value_flow.png")
+        FileOutputStream(proof).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        assertTrue(proof.exists() && proof.length() > 3_000)
+
+        // MCP: get_template_guide terstruktur + simulate memakai target template.
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = CalibrationMap(
+                canvas = NormalizedRect(0f, 0f, 1f, 1f), confirmedByUser = true
+            )
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String) = Result.success("ok")
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String) =
+                Result.success("ok")
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+            override fun getTemplateGuide() = guide
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        fun call(name: String, args: String) =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}"
+
+        val guideResp = engine.handleJsonRpc(call("get_template_guide", "{}"))!!
+        assertTrue(guideResp.contains("valueMapAscii"))
+        assertTrue(guideResp.contains("flowMapAscii"))
+        assertTrue(guideResp.contains("keepWhiteRegions"))
+        assertTrue(guideResp.contains("howToDraw"))
+        assertTrue(guideResp.contains("exampleStroke"))
+
+        // Stroke di separuh gelap: error template harus turun (accepted).
+        val darkStroke = """{"strokes":[{"region":"kiri-gelap","targetValue":0.9,"directionDeg":90,"reason":"sel value tinggi","points":[[8,10],[8,25],[8,40]]}]}"""
+        val simDark = engine.handleJsonRpc(call("simulate_strokes", darkStroke))!!
+        assertTrue("simDark=$simDark", simDark.contains("template_guide"))
+        assertTrue("simDark=$simDark", simDark.contains("\\"accepted\\": true") || simDark.contains("\"accepted\": true"))
+
+        // NEGATIVE: stroke di separuh putih menaikkan error template (ditolak simulasi).
+        val whiteStroke = """{"strokes":[{"region":"kanan-putih","targetValue":0.9,"directionDeg":90,"reason":"sengaja salah","points":[[42,10],[42,25],[42,40]]}]}"""
+        val simWhite = engine.handleJsonRpc(call("simulate_strokes", whiteStroke))!!
+        assertTrue("simWhite=$simWhite", simWhite.contains("\\"accepted\\": false") || simWhite.contains("\"accepted\": false"))
+
+        // tools/list memuat get_template_guide dengan contoh format di deskripsi.
+        val list = engine.handleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
+        )!!
+        assertTrue(list.contains("get_template_guide"))
+        assertTrue(list.contains("valueMapAscii"))
+    }
 }

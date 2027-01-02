@@ -293,8 +293,17 @@ fun StudioScreen(
                         } else {
                             Icon(Icons.Default.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Impor Gambar Target → Scribble")
+                            Text("Tempel Gambar Acuan → Panduan Agent + Scribble")
                         }
+                    }
+
+                    if (uiState.templateGuideName != null) {
+                        Text(
+                            "Panduan template aktif: ${uiState.templateGuideName} — agent membaca value map + arah arsir lewat MCP get_template_guide sebelum menggambar.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VerifiedGreen,
+                            modifier = Modifier.fillMaxWidth().testTag("template_guide_active")
+                        )
                     }
 
                     Row(

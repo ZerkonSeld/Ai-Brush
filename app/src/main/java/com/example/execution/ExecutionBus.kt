@@ -45,6 +45,23 @@ object ExecutionBus {
     val floatingBrushEnabled: StateFlow<Boolean> = _floatingBrushEnabled.asStateFlow()
 
     private val _activePlan = MutableStateFlow<ExecutionPlan?>(null)
+
+    private val _templateGuide = MutableStateFlow<com.example.composition.TemplateGuide?>(null)
+    val templateGuide: StateFlow<com.example.composition.TemplateGuide?> = _templateGuide.asStateFlow()
+
+    @Volatile
+    private var templateGuideFile: java.io.File? = null
+
+    /** Tempel panduan template acuan: persisten di disk, dibaca agent via MCP get_template_guide. */
+    fun syncTemplateGuide(guide: com.example.composition.TemplateGuide?) {
+        _templateGuide.value = guide
+        val file = templateGuideFile ?: return
+        if (guide != null) {
+            com.example.composition.TemplateGuide.save(file, guide)
+        } else {
+            try { file.delete() } catch (_: Exception) {}
+        }
+    }
     val activePlan: StateFlow<ExecutionPlan?> = _activePlan.asStateFlow()
 
     private val _activeCalibration = MutableStateFlow(CalibrationMap())
@@ -77,6 +94,15 @@ object ExecutionBus {
      * karena crash/update/proses dibunuh sebelum agent sempat membaca.
      */
     fun initChatPersistence(context: android.content.Context) {
+        // Panduan template juga dimuat sekali dari disk agar agent tetap bisa
+        // membacanya sesudah crash/update tanpa pengguna menempel ulang.
+        if (templateGuideFile == null) {
+            val guideFile = java.io.File(context.filesDir, "template_guide.json")
+            templateGuideFile = guideFile
+            if (_templateGuide.value == null) {
+                _templateGuide.value = com.example.composition.TemplateGuide.load(guideFile)
+            }
+        }
         val file = java.io.File(context.filesDir, "chat_queue.json")
         synchronized(chatLock) {
             chatStoreFile = file
@@ -219,6 +245,8 @@ object ExecutionBus {
 
         override fun markUserMessagesReadByAgent(upToId: Int, agentName: String) =
             this@ExecutionBus.markUserMessagesReadByAgent(upToId, agentName)
+
+        override fun getTemplateGuide(): com.example.composition.TemplateGuide? = _templateGuide.value
     }
 
     fun attachService(service: AiBrushAccessibilityService) {

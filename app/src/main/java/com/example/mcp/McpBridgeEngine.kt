@@ -116,6 +116,11 @@ class McpBridgeEngine(
                     .put("executionMessage", st.statusMessage)
                     .put("unreadUserChatCount", unreadUserMsgs.size)
                     .put("latestUserChatMessage", unreadUserMsgs.lastOrNull()?.text ?: JSONObject.NULL)
+                    .put("templateGuideActive", host.getTemplateGuide() != null)
+                    .put("templateGuideName", host.getTemplateGuide()?.name ?: JSONObject.NULL)
+                    .put("templateGuideHint", if (host.getTemplateGuide() != null)
+                        "Baca get_template_guide sebelum menggambar: value map + flow arsir gambar acuan."
+                    else JSONObject.NULL)
                 textToolResult(payload.toString(2), isError = false)
             }
 
@@ -181,14 +186,34 @@ class McpBridgeEngine(
                 }
             }
 
+            "get_template_guide" -> {
+                val guide = host.getTemplateGuide()
+                if (guide == null) {
+                    textToolResult(
+                        JSONObject()
+                            .put("templateGuideActive", false)
+                            .put("message", "Belum ada gambar acuan ditempel. Minta pengguna menempel gambar di Studio: tombol 'Tempel Gambar Acuan', lalu panggil get_template_guide lagi.")
+                            .toString(2),
+                        isError = false
+                    )
+                } else {
+                    textToolResult(guide.toAgentJson().toString(2), isError = false)
+                }
+            }
+
             "get_scene_ir" -> {
                 val plan = host.getActivePlan()
-                val target = com.example.composition.TargetFieldGenerator.buildForTheme(plan?.theme ?: "Potret").darkness
+                val guide = host.getTemplateGuide()
+                val target = guide?.targetGrid()
+                    ?: com.example.composition.TargetFieldGenerator.buildForTheme(plan?.theme ?: "Potret").darkness
                 val current = com.example.composition.StrokeSimulator.rasterize(com.example.composition.DarknessGrid(), plan?.executableStrokes ?: emptyList())
                 val mse = current.meanSquaredError(target)
                 val deficits = current.computeDeficits(target, cellSize = 10, minDeficit = 0.04f)
                 val obj = JSONObject()
                     .put("theme", plan?.theme ?: "Potret")
+                    .put("templateGuideActive", guide != null)
+                    .put("templateGuideName", guide?.name ?: JSONObject.NULL)
+                    .put("errorTargetSource", if (guide != null) "template_guide" else "theme_field")
                     .put("meanError", mse.toDouble())
                     .put("macroFormsReady", plan?.macroFormsReady ?: true)
                     .put("maxDeficitRegion", deficits.firstOrNull()?.let {
@@ -210,10 +235,14 @@ class McpBridgeEngine(
                     return@dispatchTool textToolResult("Tidak ada stroke valid untuk disimulasikan", isError = true)
                 }
                 val plan = host.getActivePlan()
-                val target = com.example.composition.TargetFieldGenerator.buildForTheme(plan?.theme ?: "Potret").darkness
+                val guide = host.getTemplateGuide()
+                val target = guide?.targetGrid()
+                    ?: com.example.composition.TargetFieldGenerator.buildForTheme(plan?.theme ?: "Potret").darkness
                 val current = com.example.composition.StrokeSimulator.rasterize(com.example.composition.DarknessGrid(), plan?.executableStrokes ?: emptyList())
                 val commit = com.example.composition.StrokeSimulator.tryCommit(current, target, validation.validStrokes)
                 val summary = JSONObject().put("accepted", commit.accepted).put("errorBefore", commit.errorBefore.toDouble()).put("errorAfter", commit.errorAfter.toDouble()).put("reason", commit.reason)
+                    .put("templateGuideActive", guide != null)
+                    .put("errorTargetSource", if (guide != null) "template_guide" else "theme_field")
                 textToolResult(summary.toString(2), isError = false)
             }
 
@@ -354,6 +383,18 @@ class McpBridgeEngine(
         }
 
         val blockedCount = validation.validStrokes.size - safeStrokes.size
+        // Error template dihitung SEBELUM submit (sesudah submit plan aktif sudah
+        // memuat stroke baru, jadi "before" akan salah).
+        val templateGuide = host.getTemplateGuide()
+        val templateErrors = templateGuide?.let { guide ->
+            val target = guide.targetGrid()
+            val before = com.example.composition.StrokeSimulator.rasterize(
+                com.example.composition.DarknessGrid(),
+                if (replacePlan) emptyList() else host.getActivePlan()?.executableStrokes ?: emptyList()
+            )
+            val after = com.example.composition.StrokeSimulator.rasterize(before.copy(), safeStrokes)
+            before.meanSquaredError(target) to after.meanSquaredError(target)
+        }
         val submitRes = host.submitValidatedStrokes(safeStrokes, replacePlan, label)
         return if (submitRes.isFailure) {
             textToolResult(
@@ -368,6 +409,16 @@ class McpBridgeEngine(
             }
             val summary = JSONObject()
                 .put("accepted", safeStrokes.size)
+                .apply {
+                    if (templateGuide != null && templateErrors != null) {
+                        put("templateGuideActive", true)
+                        put("templateGuideName", templateGuide.name)
+                        put("templateErrorBefore", templateErrors.first.toDouble())
+                        put("templateErrorAfter", templateErrors.second.toDouble())
+                    } else {
+                        put("templateGuideActive", false)
+                    }
+                }
                 .put("blockedBySafetyGuard", blockedCount)
                 .put("validationIssues", validation.issues.size)
                 .put("regionLabel", cal.regionSummaryLabel())

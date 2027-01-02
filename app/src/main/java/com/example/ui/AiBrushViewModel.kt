@@ -60,6 +60,7 @@ data class AiBrushUiState(
     val previewBitmap: Bitmap? = null,
     val targetPreviewBitmap: Bitmap? = null,
     val importedField: HighResField? = null,
+    val templateGuideName: String? = null,
     val feedbackMessage: String? = null,
     val shouldAutoMinimize: Boolean = false,
     val pendingFunnelUrl: String? = null,
@@ -92,6 +93,9 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         ExecutionBus.initChatPersistence(application)
+        ExecutionBus.templateGuide.value?.let { guide ->
+            _uiState.update { it.copy(templateGuideName = guide.name) }
+        }
         val savedFunnel = prefs.loadMcpFunnelConfig()
         ExecutionBus.syncCalibration(_uiState.value.calibration)
         ExecutionBus.syncFunnelConfig(savedFunnel)
@@ -199,7 +203,8 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
                 com.example.domain.PreviewDisplayMode.ERROR_GRID -> {
                     val p = st.plan
                     if (p != null) {
-                        val target = com.example.composition.TargetFieldGenerator.buildForTheme(p.theme).darkness
+                        val target = ExecutionBus.templateGuide.value?.targetGrid()
+                            ?: com.example.composition.TargetFieldGenerator.buildForTheme(p.theme).darkness
                         val current = com.example.composition.StrokeSimulator.rasterize(com.example.composition.DarknessGrid(), p.executableStrokes)
                         val pixels = ScribbleRasterizer.renderErrorGridHeatmap(current, target, 800, 800)
                         Bitmap.createBitmap(pixels, 800, 800, Bitmap.Config.ARGB_8888)
@@ -720,22 +725,27 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
                 val renderBmp = renderToBitmap(plan, includeScaffold = false, size = 800)
                 val tgtPixels = field.toGrayscaleArgb(800, 800)
                 val tgtBmp = Bitmap.createBitmap(tgtPixels, 800, 800, Bitmap.Config.ARGB_8888)
-                Triple(field, plan, renderBmp to tgtBmp)
+                val guide = com.example.composition.TemplateGuide.fromField(field, theme)
+                Triple(field, plan, renderBmp to tgtBmp) to guide
             }
             decoded.recycle()
 
-            ExecutionBus.syncPlan(result.second)
+            // Panduan template untuk agent: value map + flow arsir dari gambar acuan
+            // yang sama, persisten, dibaca agent via MCP get_template_guide.
+            ExecutionBus.syncTemplateGuide(result.second)
+            ExecutionBus.syncPlan(result.first.second)
             _uiState.update {
                 it.copy(
-                    importedField = result.first,
-                    plan = result.second,
-                    previewBitmap = result.third.first,
-                    targetPreviewBitmap = result.third.second,
+                    importedField = result.first.first,
+                    templateGuideName = result.second.name,
+                    plan = result.first.second,
+                    previewBitmap = result.first.third.first,
+                    targetPreviewBitmap = result.first.third.second,
                     showTargetInPreview = false,
                     showInternalScaffoldInPreview = false,
                     isGeneratingPlan = false,
                     activeTab = StudioTab.PREVIEW,
-                    feedbackMessage = "Siap! ${result.second.executableStrokes.size} rantai ballpoint kontinu (${mode.label})."
+                    feedbackMessage = "Panduan template aktif untuk agent (value map + flow arsir) + ${result.first.second.executableStrokes.size} rantai ballpoint (${mode.label}). Agent membaca lewat get_template_guide."
                 )
             }
         }
