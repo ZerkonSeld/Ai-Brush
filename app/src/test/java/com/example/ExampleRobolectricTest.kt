@@ -820,16 +820,27 @@ class ExampleRobolectricTest {
         assertEquals(1, calJson.getInt("unreadUserChatCount"))
         assertEquals("Tolong gambar kucing di kotak tengah", calJson.getString("latestUserChatMessage"))
 
-        // 3. NEGATIVE: batch dengan stroke di luar region (walaupun dicampur stroke valid) wajib DITOLAK validator
+        // 3. Batch campuran: stroke di dalam region jalan, yang di luar region
+        // gugur SENDIRI dan dilaporkan per index di rejectedStrokes (bukan
+        // seluruh batch ditolak diam-diam seperti keluhan Claude 50->36).
         val outOfRegionDraw = org.json.JSONObject(
             engine.handleJsonRpc(
                 """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"draw_strokes","arguments":{"strokes":[{"points":[[20,20],[30,30]],"region":"tengah","target_value":0.8,"direction_deg":45,"reason":"Dalam region"},{"points":[[2,20],[15,20]],"region":"tepi","target_value":0.8,"direction_deg":0,"reason":"Keluar region"}]}}}"""
             )!!
         )
-        assertTrue(outOfRegionDraw.getJSONObject("result").getBoolean("isError"))
+        assertTrue(!outOfRegionDraw.getJSONObject("result").getBoolean("isError"))
         val errText = outOfRegionDraw.getJSONObject("result").getJSONArray("content").getJSONObject(0).getString("text")
-        assertTrue("Alasan penolakan wajib jelas, aktual=$errText", errText.contains("DITOLAK validator") && errText.contains("region aktif"))
-        assertTrue("Tidak boleh mengeksekusi stroke saat batch ditolak", submitted.isEmpty())
+        val mixedJson = org.json.JSONObject(errText)
+        assertEquals(2, mixedJson.getInt("submitted"))
+        assertEquals(1, mixedJson.getInt("accepted"))
+        assertEquals(1, mixedJson.getInt("rejectedCount"))
+        val rejected0 = mixedJson.getJSONArray("rejectedStrokes").getJSONObject(0)
+        assertEquals(1, rejected0.getInt("index"))
+        assertTrue(
+            "Alasan penolakan wajib jelas, aktual=$errText",
+            rejected0.getString("reason").contains("region aktif")
+        )
+        assertEquals("Hanya stroke valid yang dieksekusi", listOf(1), submitted)
 
         // 4. NEGATIVE: tap_tool canvas_point di luar region juga ditolak
         val tapOutside = org.json.JSONObject(
@@ -846,7 +857,7 @@ class ExampleRobolectricTest {
             )!!
         )
         assertTrue(!validDraw.getJSONObject("result").getBoolean("isError"))
-        assertEquals(listOf(1), submitted)
+        assertEquals(listOf(1, 1), submitted)
 
         // 6. get_chat_messages & send_chat_reply (positif & negatif)
         val chatRead = org.json.JSONObject(
@@ -875,7 +886,7 @@ class ExampleRobolectricTest {
             )!!
         )
         assertTrue(!afterDisableDraw.getJSONObject("result").getBoolean("isError"))
-        assertEquals(listOf(1, 1), submitted)
+        assertEquals(listOf(1, 1, 1), submitted)
     }
 
     @Test
@@ -1383,7 +1394,8 @@ class ExampleRobolectricTest {
         assertTrue("brushResp=$brushResp", brushResp.contains("applied"))
         val sizeTap = taps.firstOrNull { it.second == "size_slider" }?.first
         val opacityTap = taps.firstOrNull { it.second == "opacity_slider" }?.first
-        assertNotNull(sizeTap); assertNotNull(opacityTap)
+        assertTrue("sizeTap null, taps=$taps resp=$brushResp", sizeTap != null)
+        assertTrue("opacityTap null, taps=$taps", opacityTap != null)
         assertEquals(0.13f, sizeTap!!.x, 0.01f)
         assertEquals(0.755f, opacityTap!!.x, 0.01f)
 
@@ -1391,7 +1403,7 @@ class ExampleRobolectricTest {
         taps.clear()
         val undoResp = engine.handleJsonRpc(call("undo", "{\"count\":3}"))!!
         assertTrue("undoResp=$undoResp", undoResp.contains("\"undone\":3"))
-        assertEquals(3, taps.count { it.second == "undo" })
+        assertEquals("taps=$taps undoResp=$undoResp", 3, taps.count { it.second == "undo" })
 
         // NEGATIVE marker null: jujur menolak, tidak menebak koordinat, tidak mengetuk.
         calibration = CalibrationMap(canvas = NormalizedRect(0f, 0f, 1f, 1f), confirmedByUser = true)
@@ -1422,13 +1434,13 @@ class ExampleRobolectricTest {
         assertTrue("batchResp=$batchResp", batchResp.contains("rejectedStrokes"))
         assertTrue("batchResp=$batchResp", batchResp.contains("\"index\":49"))
         assertTrue("batchResp=$batchResp", batchResp.contains("validator"))
-        assertEquals(36, submitted.size)
+        assertEquals("batchResp=$batchResp", 36, submitted.size)
 
         // tools/list memuat tool baru + petunjuk dry_run/set_brush.
         val list = engine.handleJsonRpc(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
         )!!
-        assertTrue(list.contains("trace_template"))
+        assertTrue("list=$list", list.contains("trace_template"))
         assertTrue(list.contains("set_brush"))
         assertTrue(list.contains("rejectedStrokes"))
     }
