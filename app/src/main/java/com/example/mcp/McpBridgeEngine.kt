@@ -61,14 +61,14 @@ class McpBridgeEngine(
                         "serverInfo",
                         JSONObject()
                             .put("name", "ai-brush-mcp")
-                            .put("version", "1.7.9")
+                            .put("version", "1.8.0")
                     )
                     .put(
                         "instructions",
                         "Daftar tool LENGKAP selalu dari tools/list (tanpa filter kalibrasi): " +
                             "get_calibration, capture_screen, tap_tool, draw_strokes, simulate_strokes, " +
                             "hatch_region, trace_template, set_brush, undo, set_color, list_controls, press, " +
-                            "get_chat_messages, reply_chat_message, get_template_guide, dan lainnya. " +
+                            "get_chat_messages, reply_chat_message, set_template_from_url, get_template_guide, dan lainnya. " +
                             "Bila tool baru belum muncul di client, buka stream GET /mcp (Accept: text/event-stream) " +
                             "untuk menerima notifications/tools/list_changed lalu panggil tools/list lagi, " +
                             "atau putus-sambung connector. smoothing default RINGAN dan mempertahankan sudut tajam; " +
@@ -229,6 +229,8 @@ class McpBridgeEngine(
             "undo" -> handleUndo(args)
 
             "erase_region" -> handleEraseRegion(args)
+
+            "set_template_from_url" -> handleSetTemplateFromUrl(args)
 
             "save_template_to_collection" -> handleSaveTemplateToCollection(args)
 
@@ -734,6 +736,56 @@ class McpBridgeEngine(
     }
 
 
+
+    /**
+     * set_template_from_url: link gambar -> decode -> panduan arsir template
+     * yang sama seperti tempel gambar acuan, persisten. Gagal = template lama utuh.
+     */
+    private fun handleSetTemplateFromUrl(args: JSONObject): JSONObject {
+        val url = args.optString("url", "").trim()
+        if (url.isEmpty()) {
+            return textToolResult("DITOLAK: sertakan 'url' link langsung gambar http/https.", isError = true)
+        }
+        val theme = args.optString("theme", "").trim().ifBlank { "Template dari link" }
+        val decoded = com.example.composition.TemplateFromUrl.fetchGuide(url, theme)
+        if (decoded.isFailure) {
+            return textToolResult(
+                JSONObject()
+                    .put("templateGuideActive", host.getTemplateGuide() != null)
+                    .put("message", "DITOLAK: " + (decoded.exceptionOrNull()?.message ?: "gagal mengunduh/decode gambar") +
+                        " Template lama tidak ditimpa.")
+                    .toString(2),
+                isError = true
+            )
+        }
+        val img = decoded.getOrThrow()
+        val installed = host.setTemplateGuide(img.guide)
+        if (installed.isFailure) {
+            return textToolResult(
+                "Gambar ter-decode (${img.width}x${img.height} ${img.format}) tapi gagal dipasang: " +
+                    (installed.exceptionOrNull()?.message ?: "host menolak"),
+                isError = true
+            )
+        }
+        val regs = img.guide.regions()
+        return textToolResult(
+            JSONObject()
+                .put("tool", "set_template_from_url")
+                .put("templateGuideActive", true)
+                .put("templateGuideName", img.guide.name)
+                .put("sourceUrl", img.finalUrl)
+                .put("format", img.format)
+                .put("width", img.width)
+                .put("height", img.height)
+                .put("bytes", img.bytes)
+                .put("darkRegions", org.json.JSONArray(regs.filter { it.optString("kind") == "dark" }.map { it.optString("id") }))
+                .put("keepWhiteRegions", org.json.JSONArray(regs.filter { it.optString("kind") == "keepWhite" }.map { it.optString("id") }))
+                .put("message", installed.getOrThrow() +
+                    " Baca get_template_guide (valueMapAscii+flowMapAscii), lalu trace_template {dry_run:true} atau hatch_region mengikuti arsirnya.")
+                .toString(2),
+            isError = false
+        )
+    }
 
     private fun handleSaveTemplateToCollection(args: JSONObject): JSONObject {
         val theme = args.optString("theme", "").trim()

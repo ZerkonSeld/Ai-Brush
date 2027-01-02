@@ -187,6 +187,9 @@ interface McpHostBridge {
     fun markUserMessagesReadByAgent(upToId: Int, agentName: String = "agent") {}
     /** Panduan template gambar acuan aktif (value map + flow), null bila belum ditempel. */
     fun getTemplateGuide(): com.example.composition.TemplateGuide? = null
+    /** Pasang panduan template baru (mis. dari link gambar), persisten. Default jujur gagal. */
+    fun setTemplateGuide(guide: com.example.composition.TemplateGuide): Result<String> =
+        Result.failure(IllegalStateException("Memasang template tidak didukung host ini."))
     /** Package aplikasi foreground terakhir (bukan AI Brush sendiri), null bila belum diketahui. */
     fun getForegroundPackage(): String? = null
     /** Orientasi layar saat ini: "portrait" / "landscape". */
@@ -662,6 +665,16 @@ object McpToolDefinitions {
                         .put("coordinate_space", JSONObject().put("type", "string").put("enum", JSONArray().put("grid50").put("normalized").put("grid100").put("grid1000")).put("description", "Ruang koordinat, sama dengan draw_strokes."))
                         .put("smoothing", JSONObject().put("type", "boolean").put("description", "Default true = smoothing ringan sudut tajam dipertahankan. false = TANPA smoothing sama sekali.")),
                     required = listOf("strokes")
+                )
+            )
+            put(
+                tool(
+                    name = "set_template_from_url",
+                    description = "GAMBAR DARI LINK jadi panduan arsir: unduh gambar http/https dari link yang diberikan pengguna/agent, decode, lalu buat template guide yang sama seperti tempel gambar acuan (valueMapAscii + flowMapAscii + regions dark/mid/keepWhite), disimpan persisten. Sesudah ini baca get_template_guide, lalu trace_template/hatch_region/draw_strokes mengikuti arsirnya. Hanya http/https (https disarankan; http bisa diblokir kebijakan cleartext Android); host lokal/private dan redirect ke alamat lokal ditolak; batas 8MB, 4096px/sisi, timeout. Link gagal/bukan gambar/terlalu besar ditolak jujur dan template lama tidak ditimpa. Contoh: {\"url\":\"https://example.com/jesus.png\",\"theme\":\"Jesus profil\"}",
+                    properties = JSONObject()
+                        .put("url", JSONObject().put("type", "string").put("description", "Link langsung file gambar http/https (PNG/JPEG/WebP/GIF)."))
+                        .put("theme", JSONObject().put("type", "string").put("description", "Nama tema/template (opsional).")),
+                    required = listOf("url")
                 )
             )
             put(

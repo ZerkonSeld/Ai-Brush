@@ -1952,7 +1952,7 @@ class ExampleRobolectricTest {
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
         )!!
         assertTrue(init.contains("listChanged"))
-        assertTrue(init.contains("1.7.9"))
+        assertTrue(init.contains("1.8.0"))
         val list = engine.handleJsonRpc(
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
         )!!
@@ -1964,5 +1964,74 @@ class ExampleRobolectricTest {
         // Deskripsi smoothing mendokumentasikan default sudut tajam + false tanpa smoothing.
         assertTrue(list.contains("sudut tajam dipertahankan"))
         assertTrue(list.contains("TANPA smoothing sama sekali"))
+    }
+
+    @Test
+    fun `set_template_from_url decode gambar sintetis dan tolak URL tidak valid`() = runTest {
+        // Gambar sintetis PNG: separuh kiri hitam, kanan putih.
+        val bmp = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 200) for (x in 0 until 200) {
+            bmp.setPixel(x, y, if (x < 100) 0xFF101010.toInt() else 0xFFFFFFFF.toInt())
+        }
+        val baos = java.io.ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+        val png = baos.toByteArray()
+        val decoded = com.example.composition.TemplateFromUrl.decodeToGuide(png, "Dari link", "https://example.com/a.png")
+        assertTrue("decode gagal: ${decoded.exceptionOrNull()}", decoded.isSuccess)
+        val img = decoded.getOrThrow()
+        assertEquals(200, img.width); assertEquals(200, img.height)
+        assertTrue(img.format.contains("png"))
+        val mid = img.guide.valueMapAscii()[12]
+        assertTrue("kiri gelap: $mid", mid[2] >= '7')
+        assertTrue("kanan terang: $mid", mid[22] <= '1')
+        assertEquals('.', img.guide.flowMapAscii()[12][22])
+
+        // NEGATIVE: bukan gambar, URL skema salah, host lokal/private.
+        assertTrue(com.example.composition.TemplateFromUrl.decodeToGuide(
+            "bukan gambar".toByteArray(), "x", "https://example.com/x").isFailure)
+        for (bad in listOf(
+            "file:///etc/passwd", "ftp://example.com/a.png", "bukan-url",
+            "https://localhost/a.png", "http://127.0.0.1/a.png",
+            "http://192.168.1.5/a.png", "http://10.0.0.3/a.png",
+            "https://printer.local/a.png", "https://user@example.com/a.png"
+        )) {
+            val err = com.example.composition.TemplateFromUrl.validateUrlShape(bad)
+            assertTrue("harus ditolak: $bad", err != null)
+            assertTrue(com.example.composition.TemplateFromUrl.fetchGuide(bad, "x").isFailure)
+        }
+        assertEquals(null, com.example.composition.TemplateFromUrl.validateUrlShape("https://example.com/a.png"))
+
+        // MCP: tools/list memuat tool; URL lokal ditolak jujur, template lama utuh.
+        var installed: com.example.composition.TemplateGuide? = img.guide
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = CalibrationMap(
+                canvas = NormalizedRect(0f, 0f, 1f, 1f), confirmedByUser = true
+            )
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String) = Result.success("ok")
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String) =
+                Result.success("ok")
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+            override fun getTemplateGuide() = installed
+            override fun setTemplateGuide(guide: com.example.composition.TemplateGuide): Result<String> {
+                installed = guide; return Result.success("aktif")
+            }
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        val list = engine.handleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
+        )!!
+        assertTrue(list.contains("set_template_from_url"))
+        val rejected = engine.handleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"set_template_from_url\",\"arguments\":{\"url\":\"http://127.0.0.1/secret.png\"}}}"
+        )!!
+        assertTrue(rejected.contains("DITOLAK"))
+        assertTrue(rejected.contains("tidak ditimpa"))
+        assertEquals("Dari link", installed?.name)
     }
 }

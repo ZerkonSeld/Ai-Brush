@@ -288,6 +288,11 @@ object ExecutionBus {
 
         override fun getTemplateGuide(): com.example.composition.TemplateGuide? = _templateGuide.value
 
+        override fun setTemplateGuide(guide: com.example.composition.TemplateGuide): Result<String> {
+            syncTemplateGuide(guide)
+            return Result.success("Panduan template '${guide.name}' aktif dan tersimpan persisten.")
+        }
+
         override fun getForegroundPackage(): String? = foregroundPackage
 
         override fun getOrientation(): String = currentOrientation()
