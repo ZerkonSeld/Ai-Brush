@@ -267,7 +267,8 @@ fun CalibrationScreen(
                                         EditTarget.ERASER -> latestOnUpdateMarker("eraserButton", NormalizedPoint(nx, ny))
                                         EditTarget.HEX_INPUT -> latestOnUpdateMarker("hexInput", NormalizedPoint(nx, ny))
                                         EditTarget.COLOR_INDICATOR -> latestOnUpdateMarker("colorIndicator", NormalizedPoint(nx, ny))
-                                        EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER ->
+                                        EditTarget.SIZE_SLIDER, EditTarget.OPACITY_SLIDER,
+                                        EditTarget.COLOR_PALETTE, EditTarget.HUE_SLIDER, EditTarget.SV_BOX ->
                                             draftSliderRect = NormalizedRect(nx, ny, nx, ny)
                                     }
                                 },
