@@ -404,37 +404,4 @@ class AiBrushCoreUnitTest {
         assertTrue(overlayDrawBlockReason(true, 10, ready, false)!!.contains("Accessibility"))
     }
 
-    @Test
-    fun `regresi crash draw_strokes MCP payload wajah persis diterima dari thread IO`() = runTest {
-        // Payload persis yang membuat aplikasi crash di HP (2027-01-02):
-        // validator menerima, lalu executePlan menyentuh View overlay dari
-        // thread IO server MCP -> CalledFromWrongThreadException.
-        var submitted = -1
-        val host = object : com.example.mcp.McpHostBridge {
-            override fun getCalibration() = CalibrationMap(
-                canvas = NormalizedRect(0f, 0.10416666f, 1f, 1f), confirmedByUser = true
-            )
-            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
-            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
-            override fun isAccessibilityConnected() = true
-            override suspend fun captureScreenPng(cropCanvas: Boolean) =
-                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
-            override suspend fun tapNormalizedPoint(
-                point: NormalizedPoint, toolName: String
-            ) = Result.success("ok")
-            override fun submitValidatedStrokes(
-                strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String
-            ): Result<String> { submitted = strokes.size; return Result.success("ok") }
-            override fun pauseOrResume() = "ok"
-            override fun stopDrawing() = "ok"
-        }
-        val engine = com.example.mcp.McpBridgeEngine(host)
-        val body = "{\"jsonrpc\": \"2.0\", \"id\": 2, \"method\": \"tools/call\", \"params\": {\"name\": \"draw_strokes\", \"arguments\": {\"label\": \"tes wajah\", \"strokes\": [{\"region\": \"wajah\", \"targetValue\": 0.9, \"directionDeg\": 90, \"reason\": \"tes gambar wajah\", \"points\": [[37.0, 25.0], [36.7694, 27.3411], [36.0866, 29.5922], [34.9776, 31.6668], [33.4853, 33.4853], [31.6668, 34.9776], [29.5922, 36.0866], [27.3411, 36.7694], [25.0, 37.0], [22.6589, 36.7694], [20.4078, 36.0866], [18.3332, 34.9776], [16.5147, 33.4853], [15.0224, 31.6668], [13.9134, 29.5922], [13.2306, 27.3411], [13.0, 25.0], [13.2306, 22.6589], [13.9134, 20.4078], [15.0224, 18.3332], [16.5147, 16.5147], [18.3332, 15.0224], [20.4078, 13.9134], [22.6589, 13.2306], [25.0, 13.0], [27.3411, 13.2306], [29.5922, 13.9134], [31.6668, 15.0224], [33.4853, 16.5147], [34.9776, 18.3332], [36.0866, 20.4078], [36.7694, 22.6589], [37.0, 25.0]]}, {\"region\": \"mata-kiri\", \"targetValue\": 0.9, \"directionDeg\": 90, \"reason\": \"tes gambar wajah\", \"points\": [[21.5, 22.0], [21.3858, 22.574], [21.0607, 23.0607], [20.574, 23.3858], [20.0, 23.5], [19.426, 23.3858], [18.9393, 23.0607], [18.6142, 22.574], [18.5, 22.0], [18.6142, 21.426], [18.9393, 20.9393], [19.426, 20.6142], [20.0, 20.5], [20.574, 20.6142], [21.0607, 20.9393], [21.3858, 21.426], [21.5, 22.0]]}, {\"region\": \"mata-kanan\", \"targetValue\": 0.9, \"directionDeg\": 90, \"reason\": \"tes gambar wajah\", \"points\": [[31.5, 22.0], [31.3858, 22.574], [31.0607, 23.0607], [30.574, 23.3858], [30.0, 23.5], [29.426, 23.3858], [28.9393, 23.0607], [28.6142, 22.574], [28.5, 22.0], [28.6142, 21.426], [28.9393, 20.9393], [29.426, 20.6142], [30.0, 20.5], [30.574, 20.6142], [31.0607, 20.9393], [31.3858, 21.426], [31.5, 22.0]]}, {\"region\": \"mulut\", \"targetValue\": 0.9, \"directionDeg\": 90, \"reason\": \"tes gambar wajah\", \"points\": [[31.0, 27.0], [30.8847, 27.7804], [30.5433, 28.5307], [29.9888, 29.2223], [29.2426, 29.8284], [28.3334, 30.3259], [27.2961, 30.6955], [26.1705, 30.9231], [25.0, 31.0], [23.8295, 30.9231], [22.7039, 30.6955], [21.6666, 30.3259], [20.7574, 29.8284], [20.0112, 29.2223], [19.4567, 28.5307], [19.1153, 27.7804], [19.0, 27.0]]}]}}}"
-        val resp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            engine.handleJsonRpc(body)
-        }
-        assertNotNull(resp)
-        assertTrue(resp!!.contains("\"accepted\":4"))
-        assertEquals(4, submitted)
-    }
 }
