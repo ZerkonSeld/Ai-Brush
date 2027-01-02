@@ -68,6 +68,15 @@ object ExecutionBus {
 
     fun listSavedTemplates(): List<String> = hostBridge.listTemplateCollection()
 
+    /** Rasio fisik canvas terkalibrasi; null bila belum ada canvas/ukuran layar. */
+    fun canvasAspect(): Float? {
+        val canvas = _activeCalibration.value.canvas ?: return null
+        val screen = hostBridge.getScreenSizePx() ?: return null
+        val h = canvas.height * screen.second
+        if (h <= 0f) return null
+        return (canvas.width * screen.first) / h
+    }
+
     fun loadSavedTemplate(name: String): com.example.composition.TemplateGuide? =
         hostBridge.loadTemplateFromCollection(name)
 

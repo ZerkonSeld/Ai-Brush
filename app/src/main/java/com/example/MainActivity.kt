@@ -193,6 +193,8 @@ fun AiBrushApp(
                     onTemplateUrlChange = viewModel::setTemplateUrl,
                     onDecodeTemplateUrl = viewModel::decodeTemplateFromUrl,
                     onUseSavedTemplate = viewModel::useSavedTemplate,
+                    onWarpChange = viewModel::setWarpToFillCanvas,
+                    onClearTemplateUrl = viewModel::clearTemplateUrl,
                     onRunAiPlan = viewModel::runAiVisionPlan,
                     onRunFallback = { viewModel.generateFallbackPreview(uiState.themePrompt, switchTab = true) },
                     onOpenCalibration = { viewModel.selectTab(StudioTab.CALIBRATION) },

@@ -76,6 +76,8 @@ fun StudioScreen(
     onTemplateUrlChange: (String) -> Unit = {},
     onDecodeTemplateUrl: () -> Unit = {},
     onUseSavedTemplate: (String) -> Unit = {},
+    onWarpChange: (Boolean) -> Unit = {},
+    onClearTemplateUrl: () -> Unit = {},
     onRunAiPlan: () -> Unit,
     onRunFallback: () -> Unit,
     onOpenCalibration: () -> Unit,
@@ -310,15 +312,37 @@ fun StudioScreen(
                     OutlinedTextField(
                         value = uiState.templateUrl,
                         onValueChange = onTemplateUrlChange,
-                        label = { Text("Link gambar (https)") },
+                        label = { Text("Image URL") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("template_url_field")
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Warp to Fill Canvas", style = MaterialTheme.typography.bodyMedium)
+                        androidx.compose.material3.Switch(
+                            checked = uiState.warpToFillCanvas,
+                            onCheckedChange = onWarpChange,
+                            modifier = Modifier.testTag("warp_to_fill_switch")
+                        )
+                    }
+                    Text(
+                        if (uiState.warpToFillCanvas) "Warp ON: gambar diregangkan memenuhi canvas." else "Warp OFF: rasio gambar dijaga (default).",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onClearTemplateUrl,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("clear_template_url_button")
+                    ) { Text("Clear URL") }
                     FilledTonalButton(
                         onClick = onDecodeTemplateUrl,
                         enabled = !uiState.isGeneratingPlan,
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("decode_template_url_button")
-                    ) { Text("Decode Link → Template Automation") }
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("decode_template_url_button")
+                    ) { Text("DRAW") }
+                    }
                     if (uiState.templateCollection.isNotEmpty()) {
                         Text("Template tersimpan (sudah auto-trace, tinggal Gambar):", style = MaterialTheme.typography.titleSmall)
                         uiState.templateCollection.forEach { name ->

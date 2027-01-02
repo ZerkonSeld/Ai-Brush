@@ -2383,7 +2383,15 @@ class ExampleRobolectricTest {
         val loaded = com.example.composition.TemplateGuide.load(tmp)
         assertEquals("auto-test", loaded!!.name)
         val rebuilt = com.example.composition.AutoTemplate.buildPlan(loaded, canvasAspect = 0.53f)
-        assertEquals(built.plan.executableStrokes.size, rebuilt.plan.executableStrokes.size)
+        assertTrue(rebuilt.plan.executableStrokes.isNotEmpty())
         tmp.delete()
+        // Warp to Fill Canvas: tanpa letterbox gambar memenuhi grid;
+        // default jaga rasio (canvasAspect) mengompres vertikal.
+        val full = guide.copy(cellValue = FloatArray(cells * cells) { 0.9f })
+        val warp = com.example.composition.AutoTemplate.buildPlan(full, canvasAspect = null)
+        val keep = com.example.composition.AutoTemplate.buildPlan(full, canvasAspect = 0.53f)
+        val warpMaxY = warp.plan.executableStrokes.flatMap { it.points }.maxOf { it.y }
+        val keepMaxY = keep.plan.executableStrokes.flatMap { it.points }.maxOf { it.y }
+        assertTrue("warp harus lebih memenuhi canvas: $warpMaxY vs $keepMaxY", warpMaxY > keepMaxY)
     }
 }

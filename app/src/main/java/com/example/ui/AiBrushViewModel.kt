@@ -63,6 +63,7 @@ data class AiBrushUiState(
     val templateGuideName: String? = null,
     val templateCollection: List<String> = emptyList(),
     val templateUrl: String = "",
+    val warpToFillCanvas: Boolean = false,
     val feedbackMessage: String? = null,
     val shouldAutoMinimize: Boolean = false,
     val pendingFunnelUrl: String? = null,
@@ -772,7 +773,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
             // yang sama, persisten, dibaca agent via MCP get_template_guide.
             ExecutionBus.syncTemplateGuide(result.second)
             ExecutionBus.saveActiveTemplateToCollection()
-            val auto = com.example.composition.AutoTemplate.buildPlan(result.second, budgetMode = mode)
+            val auto = com.example.composition.AutoTemplate.buildPlan(result.second, canvasAspect = if (_uiState.value.warpToFillCanvas) null else ExecutionBus.canvasAspect(), budgetMode = mode)
             ExecutionBus.syncPlan(auto.plan)
             _uiState.update {
                 it.copy(
@@ -793,6 +794,13 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setTemplateUrl(text: String) { _uiState.update { it.copy(templateUrl = text) } }
+    fun clearTemplateUrl() { _uiState.update { it.copy(templateUrl = "") } }
+    fun setWarpToFillCanvas(warp: Boolean) {
+        _uiState.update { it.copy(warpToFillCanvas = warp) }
+        ExecutionBus.templateGuide.value?.let { guide ->
+            viewModelScope.launch { activateAutoTemplate(guide) }
+        }
+    }
 
     /** Decode link gambar -> template automation tersimpan -> Preview siap Gambar, tanpa AI/MCP. */
     fun decodeTemplateFromUrl() {
@@ -825,7 +833,7 @@ class AiBrushViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun activateAutoTemplate(guide: com.example.composition.TemplateGuide) {
         val mode = _uiState.value.budgetMode
         val built = withContext(Dispatchers.Default) {
-            val auto = com.example.composition.AutoTemplate.buildPlan(guide, budgetMode = mode)
+            val auto = com.example.composition.AutoTemplate.buildPlan(guide, canvasAspect = if (_uiState.value.warpToFillCanvas) null else ExecutionBus.canvasAspect(), budgetMode = mode)
             auto to renderToBitmap(auto.plan, includeScaffold = false, size = 800)
         }
         ExecutionBus.syncTemplateGuide(guide)
