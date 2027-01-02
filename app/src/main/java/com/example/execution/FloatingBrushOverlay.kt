@@ -73,6 +73,9 @@ class FloatingBrushOverlay(
     private var regionEnabled = false
     private var currentMessages: List<McpChatMessage> = emptyList()
     private var unreadAgentCount = 0
+    // Id balasan agent terakhir yang sudah disinkronkan ke pill. -1 = belum
+    // sinkron pertama (pesan lama dari antrean persisten tidak auto-buka).
+    private var lastAgentReplyIdSynced = -1
 
     val isShowing: Boolean get() = rootView != null
     val isChatOpen: Boolean get() = expanded && chatDrawerOpen
@@ -603,6 +606,7 @@ class FloatingBrushOverlay(
         } else {
             clampWindowToScreen()
         }
+        if (open) renderChatMessages()
         miniChatPill?.text = formatMiniChatPillText()
         chatToggleBtn?.text = formatChatBtnText()
     }
@@ -614,6 +618,7 @@ class FloatingBrushOverlay(
             panelView?.visibility = View.VISIBLE
             chatDrawerView?.visibility = View.VISIBLE
             if (unreadAgentCount > 0) onChatOpened()
+            renderChatMessages()
             clampWindowToScreen()
         } else {
             chatDrawerOpen = false
@@ -661,11 +666,22 @@ class FloatingBrushOverlay(
 
     fun updateChatMessages(messages: List<McpChatMessage>, unreadCount: Int) {
         currentMessages = messages
+        val latestAgentReplyId = messages
+            .filter { it.sender == ChatSender.AGENT }
+            .maxOfOrNull { it.id } ?: 0
+        val isFirstSync = lastAgentReplyIdSynced < 0
+        val hasNewAgentReply = !isFirstSync && latestAgentReplyId > lastAgentReplyIdSynced
+        lastAgentReplyIdSynced = maxOf(lastAgentReplyIdSynced, latestAgentReplyId)
         unreadAgentCount = if (isChatOpen) 0 else unreadCount
         if (isChatOpen && unreadCount > 0) {
             onChatOpened()
         }
         renderChatMessages()
+        // Balasan agent baru harus langsung terlihat, bukan cuma badge:
+        // buka drawer chat otomatis supaya Kazaya tidak perlu buka-tutup aplikasi.
+        if (hasNewAgentReply && unreadCount > 0 && isShowing && !isChatOpen) {
+            setChatOpen(true)
+        }
         miniChatPill?.text = formatMiniChatPillText()
         chatToggleBtn?.text = formatChatBtnText()
     }

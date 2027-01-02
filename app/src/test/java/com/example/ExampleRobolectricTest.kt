@@ -1032,6 +1032,47 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `agent reply auto-opens chat pill and renders without reopening app`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+        var chatOpenedCount = 0
+        val overlay = com.example.execution.FloatingBrushOverlay(
+            context = context,
+            windowManager = wm,
+            useAccessibilityOverlay = true,
+            onDrawClick = {},
+            onScanClick = {},
+            onConfirmClick = {},
+            onToggleMcpClick = {},
+            onStopClick = {},
+            onCloseClick = {},
+            onSendChatClick = {},
+            onChatOpened = { chatOpenedCount++ },
+            onRegionPresetClick = {},
+            onPickRegionBoxClick = {}
+        )
+        assertTrue(overlay.show().isSuccess)
+        // Sinkron pertama: pesan user saja, chat tertutup.
+        overlay.updateChatMessages(
+            listOf(com.example.mcp.McpChatMessage(1, com.example.mcp.ChatSender.USER, "Kamu", "hi")),
+            unreadCount = 0
+        )
+        assertTrue(!overlay.isChatOpen)
+        // Balasan agent baru (reply_chat_message id 2) saat drawer tertutup:
+        // harus langsung membuka chat dan tampil, bukan cuma badge.
+        overlay.updateChatMessages(
+            listOf(
+                com.example.mcp.McpChatMessage(1, com.example.mcp.ChatSender.USER, "Kamu", "hi"),
+                com.example.mcp.McpChatMessage(2, com.example.mcp.ChatSender.AGENT, "Goku", "Hi Kazaya, masuk.")
+            ),
+            unreadCount = 1
+        )
+        assertTrue("balasan agent baru harus auto-buka chat pill", overlay.isChatOpen)
+        assertTrue(chatOpenedCount >= 1)
+        overlay.hide()
+    }
+
+    @Test
     fun `Floating Brush auto-starts MCP server and applies freeform custom region`() {
         val originalCal = com.example.execution.ExecutionBus.activeCalibration.value
         try {
