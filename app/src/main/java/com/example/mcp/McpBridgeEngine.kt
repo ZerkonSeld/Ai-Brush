@@ -61,7 +61,18 @@ class McpBridgeEngine(
                         "serverInfo",
                         JSONObject()
                             .put("name", "ai-brush-mcp")
-                            .put("version", "1.7.8")
+                            .put("version", "1.7.9")
+                    )
+                    .put(
+                        "instructions",
+                        "Daftar tool LENGKAP selalu dari tools/list (tanpa filter kalibrasi): " +
+                            "get_calibration, capture_screen, tap_tool, draw_strokes, simulate_strokes, " +
+                            "hatch_region, trace_template, set_brush, undo, set_color, list_controls, press, " +
+                            "get_chat_messages, reply_chat_message, get_template_guide, dan lainnya. " +
+                            "Bila tool baru belum muncul di client, buka stream GET /mcp (Accept: text/event-stream) " +
+                            "untuk menerima notifications/tools/list_changed lalu panggil tools/list lagi, " +
+                            "atau putus-sambung connector. smoothing default RINGAN dan mempertahankan sudut tajam; " +
+                            "smoothing=false berarti TANPA smoothing sama sekali, titik persis apa adanya."
                     )
                 successResponse(id, result).toString()
             }

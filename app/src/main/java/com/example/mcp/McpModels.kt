@@ -282,7 +282,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "draw_strokes",
-                    description = "AKURASI: smoothing=false per stroke/batch mempertahankan titik apa adanya (zigzag tajam & stroke pendek detail tidak hilang); coordinate_space=normalized memakai desimal 0..1, grid100/grid1000 grid halus, default grid50 tetap didukung; wait_until_done_ms menunggu eksekusi selesai. Menggambar batch stroke tervalidasi pada grid semantik 50x50 di dalam canvas yang sudah dikonfirmasi pengguna. Memblokir otomatis zona terlarang (Submit, Go Back, Sampah, Toko) serta scaffold internal. Respons SELALU memuat submitted, accepted, rejectedCount, dan rejectedStrokes [{index,region,stage,reason}] per stroke yang gugur (stage: validator/safety_guard/template) — bila 50 terkirim 36 diterima, 14 sisanya terdaftar beralasan di sana.",
+                    description = "AKURASI: smoothing DEFAULT ringan dan MEMPERTAHANKAN sudut tajam (kotak tidak jadi bulat); smoothing=false per stroke/batch berarti TANPA smoothing sama sekali, titik persis apa adanya (zigzag tajam & stroke pendek detail tidak hilang); coordinate_space=normalized memakai desimal 0..1, grid100/grid1000 grid halus, default grid50 tetap didukung; wait_until_done_ms menunggu eksekusi selesai. Menggambar batch stroke tervalidasi pada grid semantik 50x50 di dalam canvas yang sudah dikonfirmasi pengguna. Memblokir otomatis zona terlarang (Submit, Go Back, Sampah, Toko) serta scaffold internal. Respons SELALU memuat submitted, accepted, rejectedCount, dan rejectedStrokes [{index,region,stage,reason}] per stroke yang gugur (stage: validator/safety_guard/template) — bila 50 terkirim 36 diterima, 14 sisanya terdaftar beralasan di sana.",
                     properties = JSONObject()
                         .put(
                             "label",
@@ -315,7 +315,7 @@ object McpToolDefinitions {
                                 .put("description", "true hanya jika bentuk besar sudah benar sebelum tahap DETAIL.")
                         )
                         .put("coordinate_space", JSONObject().put("type", "string").put("enum", JSONArray().put("grid50").put("normalized").put("grid100").put("grid1000")).put("description", "Ruang koordinat titik: grid50 default 0..50, normalized desimal 0..1, grid100 0..100, grid1000 0..1000."))
-                        .put("smoothing", JSONObject().put("type", "boolean").put("description", "Default true. false = titik dipertahankan apa adanya untuk seluruh batch (per stroke juga bisa)."))
+                        .put("smoothing", JSONObject().put("type", "boolean").put("description", "Default true = smoothing ringan, sudut tajam dipertahankan (kotak tetap kotak). false = TANPA smoothing sama sekali, titik persis apa adanya untuk seluruh batch (per stroke juga bisa)."))
                         .put("wait_until_done_ms", JSONObject().put("type", "integer").put("description", "Tunggu eksekusi selesai sampai sekian ms (maks 120000); respons memuat finishedWithinWait."))
                         .put(
                             "strokes",
@@ -660,7 +660,7 @@ object McpToolDefinitions {
                             .put("description", "Daftar perintah stroke yang akan disimulasikan; minimal points per stroke, field keputusan opsional di simulasi.")
                     )
                         .put("coordinate_space", JSONObject().put("type", "string").put("enum", JSONArray().put("grid50").put("normalized").put("grid100").put("grid1000")).put("description", "Ruang koordinat, sama dengan draw_strokes."))
-                        .put("smoothing", JSONObject().put("type", "boolean").put("description", "Default true. false = titik dipertahankan apa adanya.")),
+                        .put("smoothing", JSONObject().put("type", "boolean").put("description", "Default true = smoothing ringan sudut tajam dipertahankan. false = TANPA smoothing sama sekali.")),
                     required = listOf("strokes")
                 )
             )

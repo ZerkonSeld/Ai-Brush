@@ -1884,4 +1884,85 @@ class ExampleRobolectricTest {
         val gap = kotlin.math.hypot(smoothed[1].x - smoothed[0].x, smoothed[1].y - smoothed[0].y)
         assertTrue("gap ujung=$gap", gap < 3.0f)
     }
+
+    @Test
+    fun `regresi kotak sudut tajam aspek layar fisik tools list lengkap`() = runTest {
+        // 1) Kotak: sudut 90 derajat harus PERSIS dipertahankan smoothing default.
+        val box = listOf(
+            com.example.domain.GridPoint(10f, 10f),
+            com.example.domain.GridPoint(40f, 10f),
+            com.example.domain.GridPoint(40f, 40f),
+            com.example.domain.GridPoint(10f, 40f),
+            com.example.domain.GridPoint(10f, 10f)
+        )
+        val smoothedBox = com.example.execution.StrokeStabilizer.smooth(box, iterations = 1, minSpacingGrid = 0.45f, maxPoints = 24)
+        for (corner in box) {
+            assertTrue(
+                "sudut $corner hilang dari $smoothedBox",
+                smoothedBox.any { it.x == corner.x && it.y == corner.y }
+            )
+        }
+        // Tidak ada titik yang memotong sudut (di dalam kotak dekat sudut
+        // tapi bukan di sisi): semua titik harus di keliling kotak.
+        for (pt in smoothedBox) {
+            val onEdge = pt.x == 10f || pt.x == 40f || pt.y == 10f || pt.y == 40f
+            assertTrue("titik $pt memotong sudut", onEdge)
+        }
+        // Kurva landai tetap dihaluskan (titik bertambah).
+        val arc = (0..8).map { i ->
+            val a = i * Math.PI / 8
+            com.example.domain.GridPoint(25f + 10f * kotlin.math.cos(a).toFloat(), 25f + 10f * kotlin.math.sin(a).toFloat())
+        }
+        assertTrue(com.example.execution.StrokeStabilizer.smooth(arc).size > arc.size)
+
+        // 2) Aspek: layar fisik 1220x2712 (screenshot) dipilih atas
+        // displayMetrics aplikasi 1220x2466; rasio canvas cocok screenshot.
+        val picked = com.example.execution.ScreenSize.pickReal(listOf(1220 to 2466, 1220 to 2712))
+        assertEquals(1220 to 2712, picked)
+        val host = object : com.example.mcp.McpHostBridge {
+            override fun getCalibration() = CalibrationMap(
+                canvas = NormalizedRect(0.1f, 0.1f, 0.9f, 0.775f), confirmedByUser = true
+            )
+            override fun getExecutionStatus() = com.example.domain.ExecutionStatus()
+            override fun getActivePlan(): com.example.domain.ExecutionPlan? = null
+            override fun isAccessibilityConnected() = true
+            override suspend fun captureScreenPng(cropCanvas: Boolean) =
+                Result.failure<com.example.mcp.CapturedFrame>(IllegalStateException("n/a"))
+            override suspend fun tapNormalizedPoint(point: NormalizedPoint, toolName: String) = Result.success("ok")
+            override fun submitValidatedStrokes(strokes: List<ValidatedStroke>, replacePlan: Boolean, sourceLabel: String) =
+                Result.success("ok")
+            override fun pauseOrResume() = "ok"
+            override fun stopDrawing() = "ok"
+            override fun getScreenSizePx() = picked
+        }
+        val engine = com.example.mcp.McpBridgeEngine(host)
+        val cal = engine.handleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"get_calibration\",\"arguments\":{}}}"
+        )!!
+        val calText = org.json.JSONObject(cal).getJSONObject("result").getJSONArray("content")
+            .getJSONObject(0).getString("text")
+        val aspect = org.json.JSONObject(calText).getDouble("canvasAspectWidthOverHeight")
+        // 0.8*1220 / (0.675*2712) = 0.533, bukan 0.586 (2466).
+        assertEquals(0.533, aspect, 0.01)
+        assertEquals(2712, org.json.JSONObject(calText).getJSONObject("screenSizePx").getInt("height"))
+
+        // 3) tools/list lengkap tanpa filter kalibrasi + initialize
+        // mengiklankan listChanged dan versi baru.
+        val init = engine.handleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
+        )!!
+        assertTrue(init.contains("listChanged"))
+        assertTrue(init.contains("1.7.9"))
+        val list = engine.handleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
+        )!!
+        val tools = org.json.JSONObject(list).getJSONObject("result").getJSONArray("tools")
+        val names = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }
+        for (required in listOf("set_brush", "undo", "hatch_region", "trace_template", "set_color")) {
+            assertTrue("tool $required hilang dari $names", names.contains(required))
+        }
+        // Deskripsi smoothing mendokumentasikan default sudut tajam + false tanpa smoothing.
+        assertTrue(list.contains("sudut tajam dipertahankan"))
+        assertTrue(list.contains("TANPA smoothing sama sekali"))
+    }
 }

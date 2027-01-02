@@ -231,8 +231,16 @@ object ScribbleRasterizer {
         }
     }
 
-    private fun subdivideCatmullRom(pts: List<GridPoint>, samplesPerSegment: Int): List<GridPoint> {
-        if (pts.size < 3) return pts
+    private fun subdivideCatmullRom(rawPts: List<GridPoint>, samplesPerSegment: Int): List<GridPoint> {
+        if (rawPts.size < 3) return rawPts
+        // Sudut tajam diduplikasi sebagai titik kontrol agar Catmull-Rom
+        // tidak membulatkan sudut kotak di preview/simulasi.
+        val corners = com.example.execution.StrokeStabilizer.sharpCornerIndices(rawPts).toSet()
+        val pts = ArrayList<GridPoint>(rawPts.size + corners.size)
+        rawPts.forEachIndexed { idx, pt ->
+            pts.add(pt)
+            if (idx in corners) pts.add(pt)
+        }
         val out = ArrayList<GridPoint>((pts.size - 1) * samplesPerSegment + 1)
         for (i in 0 until pts.lastIndex) {
             val p0 = pts[(i - 1).coerceAtLeast(0)]

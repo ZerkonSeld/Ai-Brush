@@ -1065,6 +1065,12 @@ class AiBrushAccessibilityService : AccessibilityService() {
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
         windowManager?.defaultDisplay?.getRealMetrics(dm)
+        // Samakan dengan ukuran bitmap screenshot (termasuk status/nav
+        // bar) agar pemetaan normalized -> piksel dan rasio canvas cocok.
+        ScreenSize.realPx(this)?.let { (w, h) ->
+            dm.widthPixels = w
+            dm.heightPixels = h
+        }
         return dm
     }
 

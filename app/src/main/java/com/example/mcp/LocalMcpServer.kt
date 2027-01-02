@@ -200,6 +200,29 @@ class LocalMcpServer(
                 return
             }
 
+            // Streamable HTTP: GET /mcp dengan Accept text/event-stream
+            // membuka stream notifikasi server -> client. Tanpa ini client
+            // (mis. Claude) meng-cache daftar tool lama dan tool baru
+            // (set_brush/undo/hatch_region) tidak pernah muncul.
+            if (method == "GET" && (path == "/mcp" || path == "/") &&
+                (headers["accept"]?.contains("text/event-stream") == true)
+            ) {
+                writeSseHeaders(output, allowedOrigin)
+                val listChanged = JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("method", "notifications/tools/list_changed")
+                    .toString()
+                output.write("event: message\r\ndata: $listChanged\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                output.flush()
+                // Keepalive sampai client memutus / server berhenti.
+                while (_state.value.isRunning && !sock.isClosed) {
+                    Thread.sleep(15_000)
+                    output.write(": keepalive\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                    output.flush()
+                }
+                return
+            }
+
             if (method != "POST" || (path != "/mcp" && path != "/")) {
                 drainSmallBody(input, headers)
                 writeHttp(output, 404, "Not Found", "application/json", """{"error":"Gunakan POST /mcp atau GET /health"}""", allowedOrigin)
@@ -249,6 +272,22 @@ class LocalMcpServer(
             }
             finishSocketOutput(sock)
         }
+    }
+
+    private fun writeSseHeaders(out: OutputStream, allowedOrigin: String?) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 200 OK\r\n")
+        sb.append("Content-Type: text/event-stream; charset=utf-8\r\n")
+        sb.append("Cache-Control: no-cache\r\n")
+        sb.append("Connection: keep-alive\r\n")
+        if (allowedOrigin != null) {
+            sb.append("Access-Control-Allow-Origin: ").append(allowedOrigin).append("\r\n")
+            sb.append("Access-Control-Allow-Headers: Content-Type, Authorization, X-MCP-Token\r\n")
+            sb.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+        }
+        sb.append("\r\n")
+        out.write(sb.toString().toByteArray(StandardCharsets.US_ASCII))
+        out.flush()
     }
 
     private fun drainSmallBody(input: BufferedInputStream, headers: Map<String, String>) {

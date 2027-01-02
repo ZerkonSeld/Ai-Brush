@@ -106,8 +106,8 @@ object ExecutionBus {
 
     fun currentOrientation(): String {
         val ctx = appContext ?: return "portrait"
-        val metrics = ctx.resources.displayMetrics
-        return if (metrics.widthPixels > metrics.heightPixels) "landscape" else "portrait"
+        val size = ScreenSize.realPx(ctx) ?: return "portrait"
+        return if (size.first > size.second) "landscape" else "portrait"
     }
 
     @Volatile
@@ -197,9 +197,11 @@ object ExecutionBus {
         }
         override fun getExecutionStatus(): ExecutionStatus = _status.value
         override fun getScreenSizePx(): Pair<Int, Int>? {
+            // Ukuran FISIK termasuk status/nav bar, sama dengan bitmap
+            // screenshot. displayMetrics aplikasi lebih kecil (2466 vs
+            // 2712) dan membuat rasio canvas meleset (0.586 vs ~0.53).
             val ctx = appContext ?: return null
-            val m = ctx.resources.displayMetrics
-            return if (m.widthPixels > 0 && m.heightPixels > 0) m.widthPixels to m.heightPixels else null
+            return ScreenSize.realPx(ctx)
         }
         override fun getActivePlan(): ExecutionPlan? = _activePlan.value
         override fun isAccessibilityConnected(): Boolean = _serviceConnected.value
