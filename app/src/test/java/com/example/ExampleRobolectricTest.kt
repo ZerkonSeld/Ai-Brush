@@ -490,7 +490,7 @@ class ExampleRobolectricTest {
             // GET /health terbuka tanpa membocorkan token
             val health = sendRaw("GET", "/health", emptyList(), "")
             assertTrue("Health harus 200 OK, dapat: $health", health.startsWith("HTTP/1.1 200"))
-            assertTrue(health.contains("\"authRequired\":true"))
+            assertTrue(health.contains("\\\"authRequired\\\":true"))
             assertTrue(!health.contains(token))
 
             // POST tanpa token -> 401
@@ -1402,7 +1402,7 @@ class ExampleRobolectricTest {
         // undo: 3 ketuk ke marker undo.
         taps.clear()
         val undoResp = engine.handleJsonRpc(call("undo", "{\"count\":3}"))!!
-        assertTrue("undoResp=$undoResp", undoResp.contains("\"undone\":3"))
+        assertTrue("undoResp=$undoResp", undoResp.contains("\\\"undone\\\":3"))
         assertEquals("taps=$taps undoResp=$undoResp", 3, taps.count { it.second == "undo" })
 
         // NEGATIVE marker null: jujur menolak, tidak menebak koordinat, tidak mengetuk.
@@ -1428,11 +1428,11 @@ class ExampleRobolectricTest {
             }
         }
         val batchResp = engine.handleJsonRpc(call("draw_strokes", "{\"strokes\":[$strokesJson]}"))!!
-        assertTrue("batchResp=$batchResp", batchResp.contains("\"submitted\":50"))
-        assertTrue("batchResp=$batchResp", batchResp.contains("\"accepted\":36"))
-        assertTrue("batchResp=$batchResp", batchResp.contains("\"rejectedCount\":14"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("\\\"submitted\\\":50"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("\\\"accepted\\\":36"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("\\\"rejectedCount\\\":14"))
         assertTrue("batchResp=$batchResp", batchResp.contains("rejectedStrokes"))
-        assertTrue("batchResp=$batchResp", batchResp.contains("\"index\":49"))
+        assertTrue("batchResp=$batchResp", batchResp.contains("\\\"index\\\":49"))
         assertTrue("batchResp=$batchResp", batchResp.contains("validator"))
         assertEquals("batchResp=$batchResp", 36, submitted.size)
 
@@ -1479,7 +1479,7 @@ class ExampleRobolectricTest {
             "{\"region\":\"zigzag\",\"targetValue\":0.9,\"directionDeg\":45,\"reason\":\"sudut tajam disengaja\",\"points\":[[0.2,0.2],[0.3,0.4],[0.4,0.2],[0.5,0.4],[0.6,0.2]]}," +
             "{\"region\":\"detail-mata\",\"targetValue\":0.9,\"directionDeg\":0,\"reason\":\"garis pendek detail\",\"points\":[[0.5,0.5],[0.508,0.5]]}]}"
         val resp = engine.handleJsonRpc(call("draw_strokes", zigzag))!!
-        assertTrue("resp=$resp", resp.contains("\"accepted\":2"))
+        assertTrue("resp=$resp", resp.contains("\\\"accepted\\\":2"))
         assertEquals(5, submitted[0].points.size)
         assertEquals(10f, submitted[0].points[0].x, 0.01f)
         assertEquals(15f, submitted[0].points[1].x, 0.01f)
@@ -1489,13 +1489,13 @@ class ExampleRobolectricTest {
         // grid1000 halus tetap didukung, grid50 lama tidak rusak.
         val fine = engine.handleJsonRpc(call("draw_strokes",
             "{\"coordinate_space\":\"grid1000\",\"strokes\":[{\"region\":\"halus\",\"targetValue\":0.8,\"directionDeg\":90,\"reason\":\"grid halus\",\"points\":[[500,100],[500,900]]}]}"))!!
-        assertTrue("fine=$fine", fine.contains("\"accepted\":1"))
+        assertTrue("fine=$fine", fine.contains("\\\"accepted\\\":1"))
         assertEquals(25f, submitted[0].points[0].x, 0.6f)
 
         // get_execution_status mode tunggu: sudah idle -> finishedWithinWait.
         val status = engine.handleJsonRpc(call("get_execution_status", "{\"wait_ms\":5000}"))!!
         assertTrue("status=$status", status.contains("finishedWithinWait"))
-        assertTrue("status=$status", status.contains("\"idle\":true"))
+        assertTrue("status=$status", status.contains("\\\"idle\\\":true"))
 
         // NEGATIVE ruang koordinat tidak dikenal ditolak jelas.
         val bad = engine.handleJsonRpc(call("draw_strokes",
