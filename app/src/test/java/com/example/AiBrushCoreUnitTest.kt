@@ -486,4 +486,23 @@ class AiBrushCoreUnitTest {
         assertTrue(guardTapForbidden is SafetyVerdict.Blocked)
     }
 
+
+    @Test
+    fun windowOcclusion_blackoutAndPause() {
+        val browser = com.example.execution.ScreenWindow(0f,0f,1f,1f,true,false,false,1)
+        val bubble = com.example.execution.ScreenWindow(0.8f,0.1f,0.95f,0.25f,false,true,true,2)
+        val otherFloat = com.example.execution.ScreenWindow(0.1f,0.4f,0.5f,0.6f,false,false,true,3)
+        val wins = listOf(browser, bubble, otherFloat)
+        assertEquals(1, com.example.execution.WindowOcclusion.targetWindow(wins)?.windowId)
+        // semua selain target ditutup hitam di screenshot
+        assertEquals(setOf(2,3), com.example.execution.WindowOcclusion.blackoutRects(wins).map{it.windowId}.toSet())
+        val canvas = NormalizedRect(0f,0.2f,1f,0.9f)
+        // floating pihak lain di atas canvas -> jeda stroke
+        assertTrue(com.example.execution.WindowOcclusion.occludesCanvas(wins, canvas))
+        // hanya pill sendiri -> tidak jeda selamanya
+        assertTrue(!com.example.execution.WindowOcclusion.occludesCanvas(listOf(browser,bubble), canvas))
+        // floating di luar canvas -> tidak jeda
+        val outside = com.example.execution.ScreenWindow(0.1f,0.0f,0.5f,0.1f,false,false,true,4)
+        assertTrue(!com.example.execution.WindowOcclusion.occludesCanvas(listOf(browser,outside), canvas))
+    }
 }

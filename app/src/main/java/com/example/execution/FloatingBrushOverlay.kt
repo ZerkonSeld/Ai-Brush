@@ -52,6 +52,7 @@ class FloatingBrushOverlay(
     private var panelView: LinearLayout? = null
     private var regionPanelView: LinearLayout? = null
     private var chatDrawerView: LinearLayout? = null
+    private var controlRows: List<View> = emptyList()
     private var bubbleView: TextView? = null
     private var miniChatPill: TextView? = null
     private var mcpBtn: TextView? = null
@@ -381,6 +382,7 @@ class FloatingBrushOverlay(
         composerRow.addView(inputBox)
         composerRow.addView(sendBtn)
         chatDrawer.addView(composerRow)
+        controlRows = listOf(row1, row2, regionPanel, statusHint)
         panel.addView(chatDrawer)
 
         // Kolom pill kecil di tepi kanan (tetap mungil agar canvas tidak tertutup)
@@ -617,12 +619,15 @@ class FloatingBrushOverlay(
             chatDrawerOpen = true
             panelView?.visibility = View.VISIBLE
             chatDrawerView?.visibility = View.VISIBLE
+            controlRows.forEach { it.visibility = View.GONE }
             if (unreadAgentCount > 0) onChatOpened()
             renderChatMessages()
             clampWindowToScreen()
         } else {
             chatDrawerOpen = false
             chatDrawerView?.visibility = View.GONE
+            controlRows.forEach { it.visibility = View.VISIBLE }
+            regionPanelView?.visibility = if (regionStripOpen) View.VISIBLE else View.GONE
             hideSoftKeyboard()
             setInputFocusable(false)
         }

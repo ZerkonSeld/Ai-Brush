@@ -205,7 +205,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "capture_screen",
-                    description = "Mengambil screenshot layar nyata melalui Accessibility takeScreenshot (Android 11+) dalam format PNG base64 agar Vision AI bisa melihat canvas Roblox Speed Draw / Draw Me / Kleki secara langsung tanpa API key di dalam aplikasi.",
+                    description = "Mengambil screenshot layar nyata melalui Accessibility (Android 14+ takeScreenshotOfWindow jendela target; Android 11-13 area jendela lain ditutup hitam agar floating window tidak ikut) dalam format PNG base64 agar Vision AI bisa melihat canvas Roblox Speed Draw / Draw Me / Kleki secara langsung tanpa API key di dalam aplikasi.",
                     properties = JSONObject().put(
                         "crop",
                         JSONObject()
@@ -321,7 +321,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "get_chat_messages",
-                    description = "Membaca antrean pesan persisten dari composer chat pill floating brush. Broadcast: agent mana pun yang terhubung lewat MCP/funnel dengan token sah bisa membaca; pesan tidak dihapus saat dibaca satu agent, gunakan since_id untuk mengejar pesan yang belum dilihat. wait_ms>0 menunggu (long-poll) sampai ada pesan pengguna baru yang belum dibaca agent_name ini.",
+                    description = "TRIGGER CHAT FLOATING: pengguna mengetik di pill floating tanpa membuka aplikasi; pesan masuk antrean persisten. Agent mana pun (Claude/Goku/AI lain) yang terhubung MCP/funnel dengan token sah memanggil tool ini untuk menerima pesan, lalu membalas dengan reply_chat_message; balasan otomatis tampil di floating pill. Membaca antrean pesan persisten dari composer chat pill floating brush. Broadcast: agent mana pun yang terhubung lewat MCP/funnel dengan token sah bisa membaca; pesan tidak dihapus saat dibaca satu agent, gunakan since_id untuk mengejar pesan yang belum dilihat. wait_ms>0 menunggu (long-poll) sampai ada pesan pengguna baru yang belum dibaca agent_name ini.",
                     properties = JSONObject()
                         .put(
                             "since_id",

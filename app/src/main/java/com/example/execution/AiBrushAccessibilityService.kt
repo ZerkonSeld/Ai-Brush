@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -668,6 +669,11 @@ class AiBrushAccessibilityService : AccessibilityService() {
                     delay(120)
                 }
                 if (!isActive || stopped) break
+                while (canvasOccluded(canvas) && isActive && !stopped) {
+                    updatePill("Jeda · jendela di atas canvas", idx, total, isPaused = true)
+                    delay(300)
+                }
+                if (!isActive || stopped) break
 
                 val regionId = stroke.decision.region
                 if (regionId in satisfiedRegions) {
@@ -773,37 +779,82 @@ class AiBrushAccessibilityService : AccessibilityService() {
      * Ambil screenshot layar nyata (Android 11+) sebagai Bitmap software ARGB_8888.
      * Mengembalikan null jika OS < 30 atau OS membatasi laju screenshot (tidak pernah menebak).
      */
+    private fun currentWindows(): List<ScreenWindow> {
+        val m = getRealDisplayMetrics()
+        val w = m.widthPixels.toFloat().coerceAtLeast(1f)
+        val h = m.heightPixels.toFloat().coerceAtLeast(1f)
+        return try {
+            windows.map { win ->
+                val r = Rect(); win.getBoundsInScreen(r)
+                val pkg = try { win.root?.packageName?.toString() } catch (_: Exception) { null }
+                ScreenWindow(
+                    r.left / w, r.top / h, r.right / w, r.bottom / h,
+                    isApplication = win.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION,
+                    isOwnPackage = pkg == packageName,
+                    isOverlayType = win.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION,
+                    windowId = win.id
+                )
+            }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    /** True bila floating window lain menimpa canvas; stroke dijeda agar sentuhan tidak kena jendela itu. */
+    fun canvasOccluded(canvas: NormalizedRect): Boolean =
+        WindowOcclusion.occludesCanvas(currentWindows(), canvas)
+
     private suspend fun takeRawScreenshotBitmap(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        return suspendCancellableCoroutine { cont ->
-            try {
-                takeScreenshot(
-                    Display.DEFAULT_DISPLAY,
-                    mainExecutor,
-                    object : TakeScreenshotCallback {
-                        override fun onSuccess(result: ScreenshotResult) {
-                            val hw = result.hardwareBuffer
-                            try {
-                                val wrapped = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
-                                val soft = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
-                                wrapped?.recycle()
-                                if (cont.isActive) cont.resume(soft) else soft?.recycle()
-                            } catch (_: Exception) {
-                                if (cont.isActive) cont.resume(null)
-                            } finally {
-                                hw.close()
+        val wins = currentWindows()
+        // Android 14+: screenshot jendela target saja, floating/bubble tidak ikut.
+        if (Build.VERSION.SDK_INT >= 34) {
+            val target = WindowOcclusion.targetWindow(wins)
+            if (target != null && target.windowId >= 0) {
+                val bmp = suspendCancellableCoroutine<Bitmap?> { cont ->
+                    try {
+                        takeScreenshotOfWindow(target.windowId, mainExecutor, object : TakeScreenshotCallback {
+                            override fun onSuccess(result: ScreenshotResult) {
+                                val hw = result.hardwareBuffer
+                                try {
+                                    val wrapped = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
+                                    val soft = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                    wrapped?.recycle()
+                                    if (cont.isActive) cont.resume(soft) else soft?.recycle()
+                                } catch (_: Exception) { if (cont.isActive) cont.resume(null) }
+                                finally { hw.close() }
                             }
-                        }
-
-                        override fun onFailure(errorCode: Int) {
-                            if (cont.isActive) cont.resume(null)
-                        }
-                    }
-                )
-            } catch (_: Exception) {
-                if (cont.isActive) cont.resume(null)
+                            override fun onFailure(errorCode: Int) { if (cont.isActive) cont.resume(null) }
+                        })
+                    } catch (_: Exception) { if (cont.isActive) cont.resume(null) }
+                }
+                if (bmp != null) return bmp
             }
         }
+        val full = suspendCancellableCoroutine<Bitmap?> { cont ->
+            try {
+                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        val hw = result.hardwareBuffer
+                        try {
+                            val wrapped = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
+                            val soft = wrapped?.copy(Bitmap.Config.ARGB_8888, true)
+                            wrapped?.recycle()
+                            if (cont.isActive) cont.resume(soft) else soft?.recycle()
+                        } catch (_: Exception) { if (cont.isActive) cont.resume(null) }
+                        finally { hw.close() }
+                    }
+                    override fun onFailure(errorCode: Int) { if (cont.isActive) cont.resume(null) }
+                })
+            } catch (_: Exception) { if (cont.isActive) cont.resume(null) }
+        } ?: return null
+        // Android 11-13 (HP Kazaya): tutup hitam area jendela lain sebelum dikirim ke AI.
+        val blackouts = WindowOcclusion.blackoutRects(wins)
+        if (blackouts.isNotEmpty()) {
+            val c = Canvas(full); val paint = Paint().apply { color = Color.BLACK }
+            for (b in blackouts) {
+                c.drawRect(b.left * full.width, b.top * full.height, b.right * full.width, b.bottom * full.height, paint)
+            }
+        }
+        return full
     }
 
     /**
