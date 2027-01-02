@@ -164,7 +164,9 @@ data class McpChatMessage(
     /** Sudah dibaca minimal satu agent (broadcast: pesan tetap tersimpan untuk agent lain). */
     val readByAgent: Boolean = false,
     /** Nama agent-agent yang sudah membaca pesan ini. */
-    val readByAgents: List<String> = emptyList()
+    val readByAgents: List<String> = emptyList(),
+    /** Jam pertama kali dibaca agent (epoch ms, 0 = belum dibaca). */
+    val readAtMs: Long = 0L
 )
 
 /** Kontrak penghubung antara server MCP dan runtime AI Brush. */
@@ -563,7 +565,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "get_chat_messages",
-                    description = "TRIGGER CHAT FLOATING: pengguna mengetik di pill floating tanpa membuka aplikasi; pesan masuk antrean persisten. Agent mana pun (Claude/Goku/AI lain) yang terhubung MCP/funnel dengan token sah memanggil tool ini untuk menerima pesan, lalu membalas dengan reply_chat_message; balasan otomatis tampil di floating pill. Membaca antrean pesan persisten dari composer chat pill floating brush. Broadcast: agent mana pun yang terhubung lewat MCP/funnel dengan token sah bisa membaca; pesan tidak dihapus saat dibaca satu agent, gunakan since_id untuk mengejar pesan yang belum dilihat. wait_ms>0 menunggu (long-poll) sampai ada pesan pengguna baru yang belum dibaca agent_name ini.",
+                    description = "TRIGGER CHAT FLOATING: pengguna mengetik di pill floating tanpa membuka aplikasi; pesan masuk antrean persisten. Agent mana pun (Claude/Goku/AI lain) yang terhubung MCP/funnel dengan token sah memanggil tool ini untuk menerima pesan, lalu membalas dengan reply_chat_message; balasan otomatis tampil di floating pill. Membaca antrean pesan persisten dari composer chat pill floating brush. Broadcast: agent mana pun yang terhubung lewat MCP/funnel dengan token sah bisa membaca; pesan tidak dihapus saat dibaca satu agent, gunakan since_id untuk mengejar pesan yang belum dilihat. WAJIB LONG-POLL: panggil berulang dengan wait_ms=25000 dan since_id terakhir agar pesan pill diterima tanpa pengguna men-trigger di chat lain; MCP tidak bisa push ke model, jadi tanpa long-poll pesan menunggu di antrean dan pill menampilkan 'belum ada agent membaca'. Membaca menandai pesan dibaca (nama+jam tampil di pill pengguna).",
                     properties = JSONObject()
                         .put(
                             "since_id",
@@ -682,7 +684,7 @@ object McpToolDefinitions {
             put(
                 tool(
                     name = "get_template_guide",
-                    description = "Membaca panduan template dari gambar acuan yang ditempel pengguna di Studio (bukan jiplakan garis). Mengembalikan valueMapAscii 25x25 digit 0..9 (0=biarkan putih, 9=hitam pekat; sel kolom c baris r menutupi grid x c*2..c*2+2, y r*2..r*2+2), flowMapAscii arah arsir per sel ('-' mendatar, '|' tegak, '/' naik, '\\' turun, '.' jangan diarsir), regions dark/mid/keepWhite berkoordinat grid 0..50, langkah howToDraw, dan exampleStroke. Baca ini SEBELUM menggambar bila templateGuideActive, uji batch dengan simulate_strokes (error dihitung terhadap template ini), lalu draw_strokes mengikuti value+flow.",
+                    description = "Membaca panduan template dari gambar acuan yang ditempel pengguna di Studio (bukan jiplakan garis). Mengembalikan valueMapAscii 50x50 digit 0..9 (0=biarkan putih, 9=hitam pekat; sel kolom c baris r menutupi grid x c..c+1, y r..r+1; valueMapAsciiCoarse25 ringkasan 25x25), flowMapAscii arah arsir per sel ('-' mendatar, '|' tegak, '/' naik, '\\' turun, '.' jangan diarsir), regions dark/mid/keepWhite berkoordinat grid 0..50, langkah howToDraw, dan exampleStroke. Baca ini SEBELUM menggambar bila templateGuideActive, uji batch dengan simulate_strokes (error dihitung terhadap template ini), lalu draw_strokes mengikuti value+flow.",
                     properties = JSONObject(),
                     required = emptyList()
                 )

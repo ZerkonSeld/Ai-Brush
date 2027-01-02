@@ -11,7 +11,7 @@ import kotlin.math.sin
 /**
  * Trace arsiran bertingkat dari panduan template gambar acuan.
  *
- * Bukan jiplakan garis gambar asli: aplikasi membaca value map 25x25 +
+ * Bukan jiplakan garis gambar asli: aplikasi membaca value map 50x50 +
  * flow arsir per sel dari [TemplateGuide], menggabungkan sel-sel bersebelahan
  * yang kegelapan dan arahnya mirip menjadi pita (band) persegi, lalu
  * mengarsir tiap pita dengan [HatchRegion] — gelap rapat, terang renggang,
@@ -105,6 +105,7 @@ object TemplateTrace {
         val cap = maxStrokes.coerceIn(10, MAX_STROKES)
         val threshold = minValue.coerceIn(0.03f, 0.9f)
         val cells = TemplateGuide.CELLS
+        val cellSize = 50f / cells
         var keepWhite = 0
         var outside = 0
 
@@ -114,8 +115,8 @@ object TemplateTrace {
             var c = 0
             while (c < cells) {
                 val v = guide.cellValue[r * cells + c]
-                val cx = c * 2f + 1f
-                val cy = r * 2f + 1f
+                val cx = c * cellSize + cellSize / 2f
+                val cy = r * cellSize + cellSize / 2f
                 if (bounds != null && !bounds.contains(cx, cy)) {
                     outside++
                     c++
@@ -133,7 +134,7 @@ object TemplateTrace {
                 var sy = sin(Math.toRadians((flow * 2f).toDouble())).toFloat() * v
                 while (end + 1 < cells) {
                     val nv = guide.cellValue[r * cells + end + 1]
-                    val ncx = (end + 1) * 2f + 1f
+                    val ncx = (end + 1) * cellSize + cellSize / 2f
                     if (nv < threshold) break
                     if (bounds != null && !bounds.contains(ncx, cy)) break
                     if (abs(nv - v) > 0.18f) break
@@ -148,8 +149,8 @@ object TemplateTrace {
                 val meanFlow = if (sx == 0f && sy == 0f) 90f
                 else (Math.toDegrees(atan2(sy.toDouble(), sx.toDouble())) * 0.5).toFloat()
                 bands += Band(
-                    minX = c * 2f, minY = r * 2f,
-                    maxX = (end + 1) * 2f, maxY = (r + 1) * 2f,
+                    minX = c * cellSize, minY = r * cellSize,
+                    maxX = (end + 1) * cellSize, maxY = (r + 1) * cellSize,
                     meanValue = sum / count,
                     flowDeg = meanFlow
                 )
@@ -329,6 +330,7 @@ object TemplateTrace {
         threshold: Float = 0.35f
     ): List<RawStrokeCommand> {
         val cells = TemplateGuide.CELLS
+        val cellSize = 50f / cells
         fun dark(c: Int, r: Int): Boolean =
             c in 0 until cells && r in 0 until cells &&
                 guide.cellValue[r * cells + c] >= threshold
@@ -347,7 +349,7 @@ object TemplateTrace {
         }
         for (r in 0 until cells) for (c in 0 until cells) {
             if (!dark(c, r)) continue
-            val x0 = c * 2f; val y0 = r * 2f; val x1 = x0 + 2f; val y1 = y0 + 2f
+            val x0 = c * cellSize; val y0 = r * cellSize; val x1 = x0 + cellSize; val y1 = y0 + cellSize
             if (!dark(c, r - 1)) seg(x0, y0, x1, y0)
             if (!dark(c, r + 1)) seg(x0, y1, x1, y1)
             if (!dark(c - 1, r)) seg(x0, y0, x0, y1)

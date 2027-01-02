@@ -16,9 +16,9 @@ import kotlin.math.sin
  * sel, lalu agent sendiri yang memutuskan stroke-nya mengikuti peta itu.
  *
  * Format yang mudah dibaca agent (grid gambar 0..50, sama dengan draw_strokes):
- * - valueMapAscii: 25 baris x 25 kolom, digit 0..9 = target kegelapan sel
+ * - valueMapAscii: 50 baris x 50 kolom, digit 0..9 = target kegelapan sel
  *   (0 = biarkan putih, 9 = hitam pekat). Sel (kolom c, baris r) menutupi
- *   grid x c*2..c*2+2, y r*2..r*2+2; titik tengahnya (c*2+1, r*2+1).
+ *   grid x c..c+1, y r..r+1; titik tengahnya (c+0.5, r+0.5).
  * - flowMapAscii: karakter arah arsir per sel: '-' mendatar, '|' tegak,
  *   '/' naik, '\\' turun, '.' area terang (jangan diarsir).
  * - regions: kotak makro 10x10 grid terklasifikasi dark / mid / keepWhite
@@ -29,9 +29,9 @@ data class TemplateGuide(
     val createdAtMs: Long,
     /** Kegelapan target 50x50 (0 putih .. 1 hitam), sumber error simulate/draw. */
     val target50: FloatArray,
-    /** Kegelapan per sel panduan 25x25. */
+    /** Kegelapan per sel panduan 50x50 (1 sel = 1 kotak grid). */
     val cellValue: FloatArray,
-    /** Arah arsir per sel panduan 25x25 dalam derajat (tangen kontur). */
+    /** Arah arsir per sel panduan 50x50 dalam derajat (tangen kontur). */
     val cellFlowDeg: FloatArray,
     /** Rasio lebar/tinggi gambar sumber asli (1 = persegi / tidak diketahui). */
     val sourceAspect: Float = 1f
@@ -43,6 +43,19 @@ data class TemplateGuide(
             for (c in 0 until CELLS) {
                 val v = cellValue[r * CELLS + c].coerceIn(0f, 1f)
                 append('0' + (v * 9f).roundToInt().coerceIn(0, 9))
+            }
+        }
+    }
+
+    /** Versi kasar 25x25 (rata-rata blok 2x2) untuk agent yang ingin ringkas. */
+    fun valueMapAsciiCoarse25(): List<String> = (0 until 25).map { r ->
+        buildString(25) {
+            for (c in 0 until 25) {
+                var sum = 0f
+                for (dr in 0..1) for (dc in 0..1) {
+                    sum += cellValue[(r * 2 + dr) * CELLS + (c * 2 + dc)]
+                }
+                append('0' + ((sum / 4f).coerceIn(0f, 1f) * 9f).roundToInt().coerceIn(0, 9))
             }
         }
     }
@@ -106,9 +119,11 @@ data class TemplateGuide(
             .put("sourceAspect", sourceAspect.toDouble())
             .put("grid", "0..50, sama dengan draw_strokes; x ke kanan, y ke bawah")
             .put("cells", CELLS)
-            .put("cellGridSize", 2)
+            .put("cellGridSize", 1)
+            .put("valueMapAsciiCoarse25", JSONArray(valueMapAsciiCoarse25()))
+            .put("resolutionNote", "Panduan 50x50 (dulu 25x25 burik). Batas jujur: detail tidak bisa melebihi gambar sumber; link 236px tetap 236px, tapi sekarang tidak dibuang ke 25x25.")
             .put("valueMapAscii", JSONArray(valueMapAscii()))
-            .put("valueLegend", "digit 0..9 per sel 25x25: 0=biarkan putih, 9=hitam pekat. Sel kolom c baris r menutupi grid x c*2..c*2+2, y r*2..r*2+2, tengah (c*2+1, r*2+1).")
+            .put("valueLegend", "digit 0..9 per sel 50x50: 0=biarkan putih, 9=hitam pekat. Sel kolom c baris r menutupi grid x c..c+1, y r..r+1, tengah (c+0.5, r+0.5). valueMapAsciiCoarse25 = ringkasan 25x25 bila perlu cepat.")
             .put("flowMapAscii", JSONArray(flowMapAscii()))
             .put("flowLegend", "arah arsir per sel: '-' mendatar, '|' tegak, '/' naik, '\\' turun, '.' area terang jangan diarsir.")
             .put("regions", JSONArray(regs))
@@ -178,7 +193,7 @@ data class TemplateGuide(
     }
 
     companion object {
-        const val CELLS = 25
+        const val CELLS = 50
         const val KEEP_WHITE_BELOW = 0.08f
 
         fun flowChar(deg: Float): Char {
@@ -230,8 +245,14 @@ data class TemplateGuide(
             val o = JSONObject(raw)
             fun floats(key: String, n: Int): FloatArray {
                 val arr = o.getJSONArray(key)
-                require(arr.length() == n)
-                return FloatArray(n) { arr.getDouble(it).toFloat() }
+                if (arr.length() == n) return FloatArray(n) { arr.getDouble(it).toFloat() }
+                // Migrasi panduan lama 25x25 -> 50x50 (upsample blok 2x2),
+                // template tersimpan pengguna tidak hilang saat update.
+                require(arr.length() == 25 * 25 && n == CELLS * CELLS)
+                return FloatArray(n) { i ->
+                    val r = i / CELLS; val c = i % CELLS
+                    arr.getDouble((r / 2) * 25 + (c / 2)).toFloat()
+                }
             }
             TemplateGuide(
                 name = o.optString("name", "Template acuan"),

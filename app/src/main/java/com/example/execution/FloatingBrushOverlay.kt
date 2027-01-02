@@ -20,6 +20,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.example.domain.DrawRegionPreset
 import com.example.mcp.ChatSender
+import com.example.mcp.ChatStatus
 import com.example.mcp.McpChatMessage
 import kotlin.math.abs
 
@@ -60,6 +61,7 @@ class FloatingBrushOverlay(
     private var regionToggleBtn: TextView? = null
     private var chatToggleBtn: TextView? = null
     private var chatConnHint: TextView? = null
+    private var chatStatusHint: TextView? = null
     private var feedbackText: TextView? = null
     private var chatListContainer: LinearLayout? = null
     private var chatScrollView: ScrollView? = null
@@ -302,6 +304,15 @@ class FloatingBrushOverlay(
         chatHeader.addView(connHint)
         chatHeader.addView(collapseChatBtn)
         chatDrawer.addView(chatHeader)
+        // Indikator status jelas: terkirim menunggu / dibaca nama+jam /
+        // dibalas / belum dibaca agent (jujur, dengan batas MCP).
+        val statusHint = TextView(context).apply {
+            text = ChatStatus.statusLine(currentMessages)
+            textSize = 10f
+            setTextColor(Color.parseColor("#F5C36A"))
+            setPadding(dp(2), 0, dp(2), dp(3))
+        }
+        chatDrawer.addView(statusHint)
 
         val chatMsgList = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -516,6 +527,7 @@ class FloatingBrushOverlay(
             regionToggleBtn = regionBtn
             chatToggleBtn = chatToggle
             chatConnHint = connHint
+            chatStatusHint = statusHint
             feedbackText = statusHint
             chatListContainer = chatMsgList
             chatScrollView = chatScroll
@@ -669,6 +681,23 @@ class FloatingBrushOverlay(
         }
     }
 
+    private val chatTickHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val chatTick = object : Runnable {
+        override fun run() {
+            // Umur pesan menunggu harus berubah jadi peringatan jujur
+            // walau tidak ada pesan baru yang memicu update.
+            refreshChatStatusViews()
+            if (isShowing) chatTickHandler.postDelayed(this, 30_000L)
+        }
+    }
+
+    private fun refreshChatStatusViews() {
+        chatStatusHint?.text = ChatStatus.statusLine(currentMessages)
+        miniChatPill?.text = formatMiniChatPillText()
+        chatToggleBtn?.text = formatChatBtnText()
+        if (isChatOpen) renderChatMessages()
+    }
+
     fun updateChatMessages(messages: List<McpChatMessage>, unreadCount: Int) {
         currentMessages = messages
         val latestAgentReplyId = messages
@@ -687,8 +716,9 @@ class FloatingBrushOverlay(
         if (hasNewAgentReply && unreadCount > 0 && isShowing && !isChatOpen) {
             setChatOpen(true)
         }
-        miniChatPill?.text = formatMiniChatPillText()
-        chatToggleBtn?.text = formatChatBtnText()
+        refreshChatStatusViews()
+        chatTickHandler.removeCallbacks(chatTick)
+        if (isShowing) chatTickHandler.postDelayed(chatTick, 30_000L)
     }
 
     private fun renderChatMessages() {
@@ -711,7 +741,7 @@ class FloatingBrushOverlay(
         for (msg in currentMessages.takeLast(12)) {
             val isAgent = msg.sender == ChatSender.AGENT
             val row = TextView(context).apply {
-                text = "${msg.author}: ${msg.text}"
+                text = "${msg.author}: ${msg.text}${ChatStatus.messageSuffix(msg, currentMessages)}"
                 textSize = 10.5f
                 setTextColor(Color.parseColor(if (isAgent) "#8CE99A" else "#FAF7F2"))
                 setPadding(dp(4), dp(2), dp(4), dp(3))
@@ -736,17 +766,19 @@ class FloatingBrushOverlay(
     private fun formatChatBtnText(): String = when {
         isChatOpen -> "💬 Tutup"
         unreadAgentCount > 0 -> "💬 ($unreadAgentCount)"
-        else -> "💬 Chat"
+        else -> when (ChatStatus.state(currentMessages)) {
+            ChatStatus.State.WAITING -> "💬⏳"
+            ChatStatus.State.STALE -> "💬⚠"
+            ChatStatus.State.READ -> "💬✓✓"
+            else -> "💬 Chat"
+        }
     }
 
     private fun formatRegionBtnText(): String =
         if (regionEnabled) "Reg:$regionLabel" else "Reg:Penuh"
 
     private fun formatMiniChatPillText(): String =
-        when {
-            unreadAgentCount > 0 -> "💬 $unreadAgentCount"
-            else -> "💬"
-        }
+        ChatStatus.miniPillText(currentMessages, unreadAgentCount)
 
     fun showTransientMessage(msg: String) {
         setExpanded(true)
@@ -758,6 +790,7 @@ class FloatingBrushOverlay(
     }
 
     fun hide() {
+        chatTickHandler.removeCallbacks(chatTick)
         hideSoftKeyboard()
         val view = rootView ?: return
         try {
@@ -776,6 +809,7 @@ class FloatingBrushOverlay(
             regionToggleBtn = null
             chatToggleBtn = null
             chatConnHint = null
+            chatStatusHint = null
             feedbackText = null
             chatListContainer = null
             chatScrollView = null

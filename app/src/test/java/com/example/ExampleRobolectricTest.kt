@@ -1131,14 +1131,15 @@ class ExampleRobolectricTest {
 
         // Value map: kiri gelap (digit tinggi), kanan terang (digit rendah).
         val valueRows = guide.valueMapAscii()
-        assertEquals(25, valueRows.size)
-        assertTrue(valueRows.all { it.length == 25 })
-        val midRow = valueRows[12]
-        assertTrue("kiri harus gelap: $midRow", midRow[2] >= '7')
-        assertTrue("kanan harus terang: $midRow", midRow[22] <= '1')
+        assertEquals(50, valueRows.size)
+        assertTrue(valueRows.all { it.length == 50 })
+        val midRow = valueRows[25]
+        assertTrue("kiri harus gelap: $midRow", midRow[4] >= '7')
+        assertTrue("kanan harus terang: $midRow", midRow[45] <= '1')
+        assertEquals(25, guide.valueMapAsciiCoarse25().size)
         // Flow map: kanan terang = '.' jangan diarsir.
         val flowRows = guide.flowMapAscii()
-        assertEquals('.', flowRows[12][22])
+        assertEquals('.', flowRows[25][45])
         // Regions: ada dark di kiri dan keepWhite di kanan.
         val regs = guide.regions()
         assertTrue(regs.any { it.optString("kind") == "dark" && it.getJSONObject("gridBox").getInt("minX") == 0 })
@@ -1952,7 +1953,7 @@ class ExampleRobolectricTest {
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
         )!!
         assertTrue(init.contains("listChanged"))
-        assertTrue(init.contains("1.8.1"))
+        assertTrue(init.contains("1.8.2"))
         val list = engine.handleJsonRpc(
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
         )!!
@@ -1981,10 +1982,10 @@ class ExampleRobolectricTest {
         val img = decoded.getOrThrow()
         assertEquals(200, img.width); assertEquals(200, img.height)
         assertTrue("format=${img.format}", img.format.startsWith("image/"))
-        val mid = img.guide.valueMapAscii()[12]
-        assertTrue("kiri gelap: $mid", mid[2] >= '7')
-        assertTrue("kanan terang: $mid", mid[22] <= '1')
-        assertEquals('.', img.guide.flowMapAscii()[12][22])
+        val mid = img.guide.valueMapAscii()[25]
+        assertTrue("kiri gelap: $mid", mid[4] >= '7')
+        assertTrue("kanan terang: $mid", mid[45] <= '1')
+        assertEquals('.', img.guide.flowMapAscii()[25][45])
 
         // NEGATIVE: bukan gambar, URL skema salah, host lokal/private.
         assertTrue(com.example.composition.TemplateFromUrl.decodeToGuide(
@@ -2116,5 +2117,73 @@ class ExampleRobolectricTest {
         assertTrue("auto=$auto", auto.contains("brushAppliedSize"))
         assertTrue("slider ukuran harus diketuk kecil: taps=$taps",
             taps.any { it.second == "size_slider" && it.first.x < 0.16f })
+    }
+
+    @Test
+    fun `panduan 50x50 detail halus migrasi lama dan indikator status chat pill`() = runTest {
+        // Detail kecil 1 sel grid harus tertangkap panduan 50x50 (25x25 membuangnya).
+        val n = 250
+        val argb = IntArray(n * n) { 0xFFFFFFFF.toInt() }
+        for (y in 120..129) for (x in 120..129) argb[y * n + x] = 0xFF000000.toInt()
+        val guide = com.example.composition.TemplateGuide.fromField(
+            com.example.composition.HighResField.fromArgb(argb, n, n), "Detail", 1f
+        )
+        assertEquals(50, com.example.composition.TemplateGuide.CELLS)
+        assertTrue("detail tengah harus gelap", guide.cellValue[25 * 50 + 25] > 0.4f)
+        val json = guide.toAgentJson()
+        assertEquals(50, json.getJSONArray("valueMapAscii").length())
+        assertEquals(50, json.getJSONArray("valueMapAscii").getString(0).length)
+        assertEquals(25, json.getJSONArray("valueMapAsciiCoarse25").length())
+        assertEquals(1, json.getInt("cellGridSize"))
+        // Migrasi persist lama 25x25 -> 50x50 tidak hilang.
+        val oldJson = org.json.JSONObject()
+            .put("name", "Lama").put("createdAtMs", 1L)
+            .put("target50", org.json.JSONArray(List(2500) { 0.0 }))
+            .put("cellValue", org.json.JSONArray(List(625) { if (it == 12 * 25 + 12) 0.9 else 0.0 }))
+            .put("cellFlowDeg", org.json.JSONArray(List(625) { 90 }))
+            .toString()
+        val migrated = com.example.composition.TemplateGuide.fromPersistJson(oldJson)
+        assertNotNull(migrated)
+        assertEquals(2500, migrated!!.cellValue.size)
+        assertTrue(migrated.cellValue[25 * 50 + 25] > 0.8f)
+        // Trace memakai resolusi halus: kontur detail kecil tetap dihasilkan.
+        val trace = com.example.composition.TemplateTrace.generate(
+            guide, maxStrokes = 300, includeContour = true, canvasAspect = 0.53f
+        )
+        assertTrue(trace.commands.isNotEmpty())
+        assertEquals("CONTOUR", trace.commands.first().phase)
+
+        // Indikator chat: menunggu -> basi jujur -> dibaca nama+jam -> dibalas.
+        val t0 = 1_700_000_000_000L
+        val user = com.example.mcp.McpChatMessage(
+            id = 1, sender = com.example.mcp.ChatSender.USER,
+            author = "Kamu", text = "gambar kucing", timestampMs = t0
+        )
+        assertEquals(com.example.mcp.ChatStatus.State.WAITING,
+            com.example.mcp.ChatStatus.state(listOf(user), t0 + 30_000))
+        assertTrue(com.example.mcp.ChatStatus.statusLine(listOf(user), t0 + 30_000)
+            .contains("menunggu agent membaca"))
+        assertEquals("💬⏳", com.example.mcp.ChatStatus.miniPillText(listOf(user), 0, t0 + 30_000))
+        val stale = com.example.mcp.ChatStatus.statusLine(listOf(user), t0 + 5 * 60_000)
+        assertTrue(stale.contains("Belum ada agent membaca"))
+        assertTrue(stale.contains("long-poll"))
+        assertEquals("💬⚠", com.example.mcp.ChatStatus.miniPillText(listOf(user), 0, t0 + 5 * 60_000))
+        val read = user.copy(readByAgent = true, readByAgents = listOf("Claude"), readAtMs = t0 + 60_000)
+        val readLine = com.example.mcp.ChatStatus.statusLine(listOf(read), t0 + 61_000)
+        assertTrue(readLine.contains("✓✓ Dibaca Claude"))
+        assertEquals("💬✓✓", com.example.mcp.ChatStatus.miniPillText(listOf(read), 0, t0 + 61_000))
+        val reply = com.example.mcp.McpChatMessage(
+            id = 2, sender = com.example.mcp.ChatSender.AGENT,
+            author = "Claude", text = "siap", timestampMs = t0 + 90_000
+        )
+        assertTrue(com.example.mcp.ChatStatus.statusLine(listOf(read, reply), t0 + 91_000)
+            .contains("Claude membalas"))
+        assertEquals("💬 1", com.example.mcp.ChatStatus.miniPillText(listOf(read, reply), 1, t0 + 91_000))
+        // readAtMs persisten round-trip.
+        val restoredChat = com.example.mcp.ChatMessageStore.decode(
+            com.example.mcp.ChatMessageStore.encode(listOf(read))
+        )
+        assertEquals(t0 + 60_000, restoredChat.single().readAtMs)
+        assertEquals(listOf("Claude"), restoredChat.single().readByAgents)
     }
 }

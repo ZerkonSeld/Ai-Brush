@@ -61,7 +61,7 @@ class McpBridgeEngine(
                         "serverInfo",
                         JSONObject()
                             .put("name", "ai-brush-mcp")
-                            .put("version", "1.8.1")
+                            .put("version", "1.8.2")
                     )
                     .put(
                         "instructions",
@@ -1837,6 +1837,7 @@ class McpBridgeEngine(
                     .put("timestampMs", m.timestampMs)
                     .put("readByAgent", readers.isNotEmpty())
                     .put("readByAgents", JSONArray(readers))
+                    .put("readAtMs", if (readers.isNotEmpty() && m.readAtMs == 0L) System.currentTimeMillis() else m.readAtMs)
             )
         }
         val payload = JSONObject()
@@ -1845,7 +1846,7 @@ class McpBridgeEngine(
             .put("unreadUserCount", unreadUser.size)
             .put("agentName", agentName)
             .put("latestUserMessage", messages.lastOrNull { it.sender == ChatSender.USER }?.text ?: JSONObject.NULL)
-            .put("note", "Broadcast: pesan tidak dihapus saat dibaca; agent lain tetap bisa membacanya dengan since_id.")
+            .put("note", "Broadcast: pesan tidak dihapus saat dibaca; agent lain tetap bisa membacanya dengan since_id. Lanjut long-poll wait_ms=25000 agar pesan pill berikutnya diterima tanpa trigger manual.")
         return textToolResult(payload.toString(2), isError = false)
     }
 

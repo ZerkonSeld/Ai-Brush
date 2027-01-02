@@ -438,13 +438,19 @@ object ExecutionBus {
                 if (msg.sender == ChatSender.USER && msg.id <= upToId && reader !in msg.readByAgents) {
                     // Broadcast: catat pembaca, JANGAN hapus pesan — agent lain
                     // yang terhubung lewat funnel tetap harus bisa membacanya.
-                    msg.copy(readByAgent = true, readByAgents = msg.readByAgents + reader)
+                    msg.copy(
+                        readByAgent = true,
+                        readByAgents = msg.readByAgents + reader,
+                        readAtMs = if (msg.readAtMs > 0L) msg.readAtMs else System.currentTimeMillis()
+                    )
                 } else {
                     msg
                 }
             }
             persistChatLocked()
         }
+        // Pill harus langsung menunjukkan ✓✓ dibaca + nama + jam.
+        activeService?.updateFloatingBrushChat(_chatMessages.value, _unreadAgentReplyCount.value)
     }
 
     fun markAgentRepliesSeenByUser() {

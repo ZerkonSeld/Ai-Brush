@@ -31,6 +31,7 @@ object ChatMessageStore {
                     .put("timestampMs", m.timestampMs)
                     .put("readByAgent", m.readByAgent)
                     .put("readByAgents", JSONArray(m.readByAgents))
+                    .put("readAtMs", m.readAtMs)
             )
         }
         return JSONObject().put("messages", arr).toString()
@@ -66,7 +67,8 @@ object ChatMessageStore {
                     text = o.optString("text", ""),
                     timestampMs = o.optLong("timestampMs", 0L),
                     readByAgent = o.optBoolean("readByAgent", false) || readers.isNotEmpty(),
-                    readByAgents = readers
+                    readByAgents = readers,
+                    readAtMs = o.optLong("readAtMs", 0L)
                 )
             )
         }
